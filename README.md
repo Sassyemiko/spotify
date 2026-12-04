@@ -11,6 +11,8 @@ npm run dev
 
 In the app, select **Run 6-second audio test**. Song 2 starts at 2.25 seconds and crossfades with Song 1 until 3.75 seconds. The test reports success after the six-second audio timeline finishes.
 
+Choose a music folder to populate SQLite, then select a song to start playback. Use **Add** for queue entries, the previous/next buttons for skips, and the playback range for seeking.
+
 ## Build and package for Windows
 
 ```powershell

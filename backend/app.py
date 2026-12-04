@@ -4,7 +4,9 @@ from pathlib import Path
 import uvicorn
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
+import httpx
 
 from database import LibraryDatabase
 from scanner import scan_folder
@@ -34,6 +36,82 @@ def health():
 @app.get("/songs")
 def songs():
     return {"songs": database.list_songs()}
+
+
+@app.get("/audio/{song_id}")
+def audio(song_id: int):
+    song = database.get_song(song_id)
+    if not song:
+        raise HTTPException(status_code=404, detail="Song not found")
+
+    path = Path(song["path"])
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="Audio file is missing")
+    return FileResponse(path)
+
+
+def find_adjacent_lrc(song_path: Path) -> str | None:
+    for candidate in (
+        song_path.with_suffix(".lrc"),
+        song_path.with_name(f"{song_path.stem}.lrc"),
+    ):
+        if candidate.is_file():
+            try:
+                return candidate.read_text(encoding="utf-8")
+            except UnicodeDecodeError:
+                return candidate.read_text(encoding="utf-8-sig")
+    return None
+
+
+async def fetch_lrclib(song: dict) -> dict | None:
+    params = {
+        "track_name": song["title"],
+        "artist_name": song["artist"],
+        "album_name": song["album"],
+        "duration": str(round(song["duration_seconds"] or 0)),
+    }
+    async with httpx.AsyncClient(timeout=8.0) as client:
+        response = await client.get("https://lrclib.net/api/get", params=params)
+        if response.status_code != 200:
+            return None
+        data = response.json()
+        return {
+            "syncedLyrics": data.get("syncedLyrics"),
+            "plainLyrics": data.get("plainLyrics"),
+        }
+
+
+@app.get("/lyrics/{song_id}")
+async def lyrics(song_id: int):
+    song = database.get_song(song_id)
+    if not song:
+        raise HTTPException(status_code=404, detail="Song not found")
+
+    cached = database.get_lyrics(song_id)
+    if cached:
+        return cached
+
+    adjacent = find_adjacent_lrc(Path(song["path"]))
+    if adjacent:
+        database.cache_lyrics(song_id, adjacent, None, "local-lrc")
+        return database.get_lyrics(song_id)
+
+    try:
+        remote = await fetch_lrclib(song)
+    except httpx.HTTPError:
+        remote = None
+
+    if remote:
+        database.cache_lyrics(
+            song_id,
+            remote["syncedLyrics"],
+            remote["plainLyrics"],
+            "lrclib",
+        )
+        return database.get_lyrics(song_id)
+
+    database.cache_lyrics(song_id, None, None, "none")
+    return database.get_lyrics(song_id)
 
 
 @app.post("/library/scan")

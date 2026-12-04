@@ -24,3 +24,9 @@ def test_song_upsert_and_listing(tmp_path: Path):
     listed = database.list_songs()
     assert len(listed) == 1
     assert listed[0]["title"] == "Updated Track"
+    assert database.get_song(listed[0]["id"])["title"] == "Updated Track"
+    assert database.get_lyrics(listed[0]["id"]) is None
+    database.cache_lyrics(listed[0]["id"], "[00:01.00]Hello", "Hello", "local-lrc")
+    cached = database.get_lyrics(listed[0]["id"])
+    assert cached["synced_lyrics"] == "[00:01.00]Hello"
+    assert cached["source"] == "local-lrc"

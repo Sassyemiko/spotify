@@ -33,6 +33,18 @@ class LibraryDatabase:
                 )
                 """
             )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS lyrics_cache (
+                    song_id INTEGER PRIMARY KEY,
+                    synced_lyrics TEXT,
+                    plain_lyrics TEXT,
+                    source TEXT NOT NULL,
+                    fetched_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    FOREIGN KEY(song_id) REFERENCES songs(id) ON DELETE CASCADE
+                )
+                """
+            )
 
     def upsert_songs(self, songs: Iterable[dict]) -> int:
         with self.connect() as connection:
@@ -80,3 +92,51 @@ class LibraryDatabase:
                 """
             ).fetchall()
             return [dict(row) for row in rows]
+
+    def get_song(self, song_id: int) -> dict | None:
+        with self.connect() as connection:
+            row = connection.execute(
+                """
+                SELECT id, path, title, artist, album, genre,
+                       duration_seconds, modified_at, file_size, scanned_at
+                FROM songs
+                WHERE id = ?
+                """,
+                (song_id,),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def get_lyrics(self, song_id: int) -> dict | None:
+        with self.connect() as connection:
+            row = connection.execute(
+                """
+                SELECT song_id, synced_lyrics, plain_lyrics, source, fetched_at
+                FROM lyrics_cache
+                WHERE song_id = ?
+                """,
+                (song_id,),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def cache_lyrics(
+        self,
+        song_id: int,
+        synced_lyrics: str | None,
+        plain_lyrics: str | None,
+        source: str,
+    ) -> None:
+        with self.connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO lyrics_cache (
+                    song_id, synced_lyrics, plain_lyrics, source
+                )
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(song_id) DO UPDATE SET
+                    synced_lyrics = excluded.synced_lyrics,
+                    plain_lyrics = excluded.plain_lyrics,
+                    source = excluded.source,
+                    fetched_at = CURRENT_TIMESTAMP
+                """,
+                (song_id, synced_lyrics, plain_lyrics, source),
+            )
