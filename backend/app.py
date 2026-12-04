@@ -1,3 +1,4 @@
+import logging
 import os
 from pathlib import Path
 
@@ -8,10 +9,19 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 import httpx
 
+from ai_playlists import (
+    MODEL_NAME,
+    EmbeddingUnavailableError,
+    average_taste_vector,
+    ensure_song_embeddings,
+    embed_texts,
+    normalize_vectors,
+)
 from database import LibraryDatabase
 from scanner import scan_folder
 
 
+logger = logging.getLogger(__name__)
 DATA_DIR = Path(os.environ.get("LOCAL_MUSIC_DATA", Path.home() / ".local-music"))
 database = LibraryDatabase(DATA_DIR / "library.sqlite3")
 
@@ -34,6 +44,11 @@ class PlayRequest(BaseModel):
 
 class PlayDurationRequest(BaseModel):
     listened_seconds: float = Field(ge=0)
+
+
+class AIPlaylistRequest(BaseModel):
+    prompt: str = Field(min_length=3, max_length=500)
+    limit: int = Field(default=20, ge=1, le=50)
 
 
 @app.get("/health")
@@ -65,6 +80,81 @@ def wrapped(year: int):
     if year < 1900 or year > 9999:
         raise HTTPException(status_code=400, detail="Year must be between 1900 and 9999")
     return database.get_wrapped(year)
+
+
+@app.post("/playlists/ai")
+def ai_playlist(request: AIPlaylistRequest):
+    songs = database.list_songs()
+    if not songs:
+        return {
+            "prompt": request.prompt,
+            "model": MODEL_NAME,
+            "vector_search": "none",
+            "songs": [],
+        }
+
+    try:
+        ensure_song_embeddings(database, songs, MODEL_NAME)
+        query_vector = normalize_vectors(embed_texts([request.prompt], MODEL_NAME))[0]
+        results, search_method = database.search_song_embeddings(
+            MODEL_NAME,
+            query_vector,
+            min(request.limit, len(songs)),
+        )
+    except EmbeddingUnavailableError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    except Exception as error:
+        logger.exception("AI playlist generation failed")
+        raise HTTPException(
+            status_code=500,
+            detail=f"AI playlist generation failed: {error}",
+        ) from error
+
+    return {
+        "prompt": request.prompt,
+        "model": MODEL_NAME,
+        "vector_search": search_method,
+        "songs": [
+            {**song, "id": song["song_id"]}
+            for song in results
+        ],
+    }
+
+
+@app.post("/blend/profile")
+def blend_profile():
+    songs = database.list_songs()
+    if not songs:
+        raise HTTPException(status_code=400, detail="Scan music into your library first.")
+
+    try:
+        ensure_song_embeddings(database, songs, MODEL_NAME)
+        embeddings = database.get_song_embeddings(MODEL_NAME)
+        vectors = [
+            embeddings[song["id"]]["vector"]
+            for song in songs
+            if song["id"] in embeddings
+        ]
+        if len(vectors) != len(songs):
+            raise ValueError("Could not build embeddings for every song in the library.")
+        taste_vector = average_taste_vector(vectors)
+    except EmbeddingUnavailableError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    except Exception as error:
+        logger.exception("Could not build a taste profile")
+        raise HTTPException(
+            status_code=500,
+            detail=f"Could not build a taste profile: {error}",
+        ) from error
+
+    return {
+        "format": "local-music-taste-profile",
+        "format_version": 1,
+        "model": MODEL_NAME,
+        "dimensions": int(taste_vector.shape[0]),
+        "song_count": len(songs),
+        "vector": taste_vector.tolist(),
+    }
 
 
 @app.get("/audio/{song_id}")

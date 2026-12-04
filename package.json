@@ -6,7 +6,7 @@
   "description": "A desktop music player built with Electron and React",
   "main": "electron/main.cjs",
   "scripts": {
-    "dev": "concurrently -k \"vite --host 127.0.0.1\" \"python backend/app.py\" \"wait-on http://127.0.0.1:5173 http://127.0.0.1:8000/health && electron .\"",
+    "dev": "concurrently -k \"vite --host 127.0.0.1\" \"python backend/app.py\" \"wait-on http://127.0.0.1:5173 http-get://127.0.0.1:8000/health && electron .\"",
     "build": "tsc -b && vite build",
     "package:win": "npm run build && electron-builder --win nsis"
   },
@@ -39,6 +39,7 @@
     "files": [
       "dist/**/*",
       "electron/main.cjs",
+      "electron/preload.cjs",
       "package.json"
     ],
     "win": {
