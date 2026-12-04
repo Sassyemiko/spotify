@@ -1,0 +1,21 @@
+# Local Music Player
+
+The first milestone is an Electron desktop shell with a React, TypeScript, Vite, and Tailwind renderer. It includes a six-second Web Audio crossfade proof using two generated tones; it does not need music files or network access.
+
+## Run locally
+
+```powershell
+npm install
+npm run dev
+```
+
+In the app, select **Run 6-second audio test**. Song 2 starts at 2.25 seconds and crossfades with Song 1 until 3.75 seconds. The test reports success after the six-second audio timeline finishes.
+
+## Build and package for Windows
+
+```powershell
+npm run build
+npm run package:win
+```
+
+The Windows NSIS installer is written to `release/Local Music Setup 0.1.0.exe`. After publishing that file, point the website's desktop download button at its hosted URL.
