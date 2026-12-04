@@ -5,7 +5,7 @@ import uvicorn
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 import httpx
 
 from database import LibraryDatabase
@@ -28,6 +28,14 @@ class ScanRequest(BaseModel):
     folder: str
 
 
+class PlayRequest(BaseModel):
+    song_id: int
+
+
+class PlayDurationRequest(BaseModel):
+    listened_seconds: float = Field(ge=0)
+
+
 @app.get("/health")
 def health():
     return {"status": "ok"}
@@ -36,6 +44,27 @@ def health():
 @app.get("/songs")
 def songs():
     return {"songs": database.list_songs()}
+
+
+@app.post("/history/play")
+def record_play(request: PlayRequest):
+    if not database.get_song(request.song_id):
+        raise HTTPException(status_code=404, detail="Song not found")
+    return {"play_id": database.record_play(request.song_id)}
+
+
+@app.patch("/history/{play_id}")
+def update_play_duration(play_id: int, request: PlayDurationRequest):
+    if not database.update_play_duration(play_id, request.listened_seconds):
+        raise HTTPException(status_code=404, detail="Play record not found")
+    return {"status": "ok"}
+
+
+@app.get("/wrapped/{year}")
+def wrapped(year: int):
+    if year < 1900 or year > 9999:
+        raise HTTPException(status_code=400, detail="Year must be between 1900 and 9999")
+    return database.get_wrapped(year)
 
 
 @app.get("/audio/{song_id}")

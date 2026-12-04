@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { motion } from 'framer-motion'
+import { AnimatePresence, motion } from 'framer-motion'
 import { runCrossfadeProof, type CrossfadeProof } from './audio/runCrossfadeProof'
 import { usePlayerStore } from './store/player'
 
@@ -30,14 +30,84 @@ function App() {
   const [playbackDuration, setPlaybackDuration] = useState(0)
   const [lyrics, setLyrics] = useState<LyricsResult | null>(null)
   const [isLoadingLyrics, setIsLoadingLyrics] = useState(false)
+  const [historyMessage, setHistoryMessage] = useState('')
+  const [wrappedYear, setWrappedYear] = useState(new Date().getFullYear())
+  const [wrappedStats, setWrappedStats] = useState<WrappedStats | null>(null)
+  const [wrappedSlide, setWrappedSlide] = useState(0)
+  const [isLoadingWrapped, setIsLoadingWrapped] = useState(true)
+  const playSessionRef = useRef<{ startedAt: number; playId: Promise<number | null> } | null>(null)
 
   useEffect(() => {
     void loadSongs()
     return () => {
+      finishPlayHistory()
       if (timerRef.current !== null) window.clearInterval(timerRef.current)
       proofRef.current?.stop()
     }
   }, [])
+
+  useEffect(() => {
+    let active = true
+    setIsLoadingWrapped(true)
+    void fetch(`http://127.0.0.1:8000/wrapped/${wrappedYear}`)
+      .then(async (response) => {
+        if (!response.ok) throw new Error('Could not load Year Wrapped.')
+        return (await response.json()) as WrappedStats
+      })
+      .then((stats) => {
+        if (active) setWrappedStats(stats)
+      })
+      .catch(() => {
+        if (active) setWrappedStats(null)
+      })
+      .finally(() => {
+        if (active) setIsLoadingWrapped(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [wrappedYear])
+
+  function startPlayHistory() {
+    if (!currentSong || playSessionRef.current) return
+    const songId = currentSong.id
+    const playId = fetch('http://127.0.0.1:8000/history/play', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ song_id: songId }),
+    })
+      .then(async (response) => {
+        if (!response.ok) throw new Error('Play history request failed')
+        const data = (await response.json()) as { play_id: number }
+        return data.play_id
+      })
+      .catch(() => {
+        setHistoryMessage('Listening history could not be saved.')
+        return null
+      })
+    playSessionRef.current = { startedAt: performance.now(), playId }
+    setHistoryMessage('')
+  }
+
+  function finishPlayHistory() {
+    const session = playSessionRef.current
+    if (!session) return
+    playSessionRef.current = null
+    const listenedSeconds = Math.max(0, (performance.now() - session.startedAt) / 1000)
+    void session.playId
+      .then((playId) => {
+        if (playId === null) return
+        return fetch(`http://127.0.0.1:8000/history/${playId}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ listened_seconds: listenedSeconds }),
+          keepalive: true,
+        }).then((response) => {
+          if (!response.ok) throw new Error('Could not update play duration')
+        })
+      })
+      .catch(() => setHistoryMessage('Listening time could not be saved.'))
+  }
 
   async function loadSongs() {
     try {
@@ -346,11 +416,20 @@ function App() {
           <audio
             ref={audioRef}
             src={currentSong ? `http://127.0.0.1:8000/audio/${currentSong.id}` : undefined}
-            onPlay={() => setIsPlaying(true)}
-            onPause={() => setIsPlaying(false)}
+            onPlay={() => {
+              setIsPlaying(true)
+              startPlayHistory()
+            }}
+            onPause={() => {
+              setIsPlaying(false)
+              finishPlayHistory()
+            }}
             onTimeUpdate={(event) => setPlaybackSeconds(event.currentTarget.currentTime)}
             onLoadedMetadata={(event) => setPlaybackDuration(event.currentTarget.duration || currentSong?.duration_seconds || 0)}
-            onEnded={() => next()}
+            onEnded={() => {
+              finishPlayHistory()
+              next()
+            }}
           />
 
           <div className="flex flex-wrap items-center justify-between gap-5">
@@ -397,6 +476,7 @@ function App() {
             </button>
             <button type="button" onClick={next} disabled={queue.length === 0} className="control-button" aria-label="Next song">›|</button>
           </div>
+          {historyMessage && <p role="status" className="mt-3 text-center text-xs text-amber-300">{historyMessage}</p>}
 
           <div className="mt-6 border-t border-white/10 pt-5">
             <div className="mb-3 flex items-center justify-between gap-4">
@@ -460,8 +540,114 @@ function App() {
           )}
         </section>
 
+        <section className="mb-10 overflow-hidden rounded-3xl border border-white/10 bg-gradient-to-br from-violet-950/70 via-zinc-900 to-lime-950/50 p-6 sm:p-8">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <p className="text-xs font-medium uppercase tracking-[0.18em] text-lime-300">Your listening year</p>
+              <h2 className="mt-2 text-3xl font-semibold">Year Wrapped</h2>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                aria-label="Previous year"
+                onClick={() => {
+                  setWrappedYear((year) => year - 1)
+                  setWrappedSlide(0)
+                }}
+                className="control-button"
+              >
+                ‹
+              </button>
+              <span className="min-w-12 text-center text-sm font-medium">{wrappedYear}</span>
+              <button
+                type="button"
+                aria-label="Next year"
+                disabled={wrappedYear >= new Date().getFullYear()}
+                onClick={() => {
+                  setWrappedYear((year) => Math.min(year + 1, new Date().getFullYear()))
+                  setWrappedSlide(0)
+                }}
+                className="control-button"
+              >
+                ›
+              </button>
+            </div>
+          </div>
+
+          {isLoadingWrapped ? (
+            <p className="py-16 text-center text-sm text-zinc-400">Gathering your listening stats…</p>
+          ) : !wrappedStats || wrappedStats.total_plays === 0 ? (
+            <div className="py-12 text-center">
+              <p className="text-lg font-medium">Your year is just getting started.</p>
+              <p className="mt-2 text-sm text-zinc-400">Play music and your top tracks, artists, minutes, and genres will show up here.</p>
+            </div>
+          ) : (
+            <>
+              <div className="relative mt-8 min-h-64">
+                <AnimatePresence mode="wait">
+                  <motion.div
+                    key={`${wrappedYear}-${wrappedSlide}`}
+                    initial={{ opacity: 0, x: 24 }}
+                    animate={{ opacity: 1, x: 0 }}
+                    exit={{ opacity: 0, x: -24 }}
+                    transition={{ duration: 0.25 }}
+                    className="flex min-h-64 flex-col justify-center"
+                  >
+                    {wrappedSlide === 0 && (
+                      <div>
+                        <p className="text-sm text-zinc-400">In {wrappedYear}, you played music</p>
+                        <p className="mt-2 text-6xl font-bold tracking-tight text-lime-300">{wrappedStats.total_plays.toLocaleString()}</p>
+                        <p className="mt-2 text-xl">times</p>
+                        <p className="mt-6 text-sm text-zinc-400">That adds up to {wrappedStats.total_minutes.toLocaleString()} minutes of listening.</p>
+                      </div>
+                    )}
+                    {wrappedSlide === 1 && (
+                      <WrappedList title="Your most-played songs" rows={wrappedStats.top_songs.map((item) => ({
+                        title: item.title,
+                        subtitle: item.artist,
+                        plays: item.plays,
+                      }))} />
+                    )}
+                    {wrappedSlide === 2 && (
+                      <WrappedList title="Artists in heavy rotation" rows={wrappedStats.top_artists.map((item) => ({
+                        title: item.artist,
+                        subtitle: 'artist',
+                        plays: item.plays,
+                      }))} />
+                    )}
+                    {wrappedSlide === 3 && (
+                      <WrappedList title="Your top genres" rows={wrappedStats.top_genres.map((item) => ({
+                        title: item.genre,
+                        subtitle: 'genre',
+                        plays: item.plays,
+                      }))} />
+                    )}
+                  </motion.div>
+                </AnimatePresence>
+              </div>
+              <div className="mt-4 flex items-center justify-between border-t border-white/10 pt-4">
+                <button
+                  type="button"
+                  onClick={() => setWrappedSlide((slide) => (slide + 3) % 4)}
+                  className="text-sm text-zinc-400 hover:text-white"
+                >
+                  Previous
+                </button>
+                <span className="text-xs tabular-nums text-zinc-500">{wrappedSlide + 1} / 4</span>
+                <button
+                  type="button"
+                  onClick={() => setWrappedSlide((slide) => (slide + 1) % 4)}
+                  className="text-sm font-medium text-lime-300 hover:text-lime-200"
+                >
+                  Next
+                </button>
+              </div>
+            </>
+          )}
+        </section>
+
         <footer className="border-t border-white/10 py-5 text-xs text-zinc-600">
-          Stage 4 of 8 · Synced lyrics
+          Stage 5 of 8 · Year Wrapped
         </footer>
       </div>
     </main>
@@ -477,6 +663,39 @@ function Track({ label, color }: { label: string; color: string }) {
   )
 }
 
+function WrappedList({
+  title,
+  rows,
+}: {
+  title: string
+  rows: { title: string; subtitle: string; plays: number }[]
+}) {
+  return (
+    <div>
+      <h3 className="mb-5 text-2xl font-semibold">{title}</h3>
+      {rows.length > 0 ? (
+        <ol className="grid gap-2">
+          {rows.map((row, index) => (
+            <li
+              key={`${row.title}-${index}`}
+              className="grid grid-cols-[2rem_minmax(0,1fr)_auto] items-center gap-3 rounded-xl bg-black/20 px-4 py-3"
+            >
+              <span className="text-sm font-semibold text-lime-300">{index + 1}</span>
+              <span className="min-w-0">
+                <span className="block truncate text-sm font-medium">{row.title}</span>
+                <span className="block truncate text-xs text-zinc-500">{row.subtitle}</span>
+              </span>
+              <span className="text-xs tabular-nums text-zinc-400">{row.plays} plays</span>
+            </li>
+          ))}
+        </ol>
+      ) : (
+        <p className="text-sm text-zinc-400">No listening data for this list yet.</p>
+      )}
+    </div>
+  )
+}
+
 interface LibrarySong {
   id: number
   path: string
@@ -484,6 +703,15 @@ interface LibrarySong {
   artist: string
   album: string
   duration_seconds: number
+}
+
+interface WrappedStats {
+  year: number
+  total_plays: number
+  total_minutes: number
+  top_songs: { id: number; title: string; artist: string; plays: number }[]
+  top_artists: { artist: string; plays: number }[]
+  top_genres: { genre: string; plays: number }[]
 }
 
 interface LyricsResult {

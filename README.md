@@ -13,6 +13,10 @@ In the app, select **Run 6-second audio test**. Song 2 starts at 2.25 seconds an
 
 Choose a music folder to populate SQLite, then select a song to start playback. Use **Add** for queue entries, the previous/next buttons for skips, and the playback range for seeking.
 
+Play starts and listened time are saved to SQLite. Open **Year Wrapped** to browse annual totals and top songs, artists, and genres.
+
+Play-history stats are local to the library database. Wrapped reports yearly play starts, accumulated listening minutes, and the five most-played songs, artists, and tagged genres.
+
 ## Build and package for Windows
 
 ```powershell
