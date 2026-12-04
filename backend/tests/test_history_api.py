@@ -39,3 +39,15 @@ def test_play_history_endpoints_and_wrapped_stats(tmp_path, monkeypatch):
     assert client.post("/history/play", json={"song_id": 999}).status_code == 404
     assert client.patch("/history/999", json={"listened_seconds": 10}).status_code == 404
     assert client.patch(f"/history/{play_id}", json={"listened_seconds": -1}).status_code == 422
+
+
+def test_backend_shutdown_requires_token(monkeypatch):
+    monkeypatch.setenv("LOCAL_MUSIC_SHUTDOWN_TOKEN", "test-token")
+    client = TestClient(library_app.app)
+
+    response = client.post(
+        "/shutdown",
+        headers={"x-local-music-shutdown-token": "wrong-token"},
+    )
+
+    assert response.status_code == 403

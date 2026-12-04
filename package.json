@@ -1,14 +1,15 @@
 {
   "name": "local-music-desktop",
   "type": "module",
-  "version": "0.1.0",
+  "version": "0.1.9",
   "private": true,
   "description": "A desktop music player built with Electron and React",
   "main": "electron/main.cjs",
   "scripts": {
     "dev": "concurrently -k \"vite --host 127.0.0.1\" \"python backend/app.py\" \"wait-on http://127.0.0.1:5173 http-get://127.0.0.1:8000/health && electron .\"",
     "build": "tsc -b && vite build",
-    "package:win": "npm run build && electron-builder --win nsis"
+    "build:backend:win": "python -m PyInstaller --noconfirm --clean --onefile --name local-music-backend --distpath backend-dist --workpath release\\pyinstaller-work --specpath backend-dist --paths backend --collect-all fastapi --collect-all httpx --collect-all mutagen --collect-all numpy --collect-all pydantic --collect-all starlette --collect-all uvicorn backend\\app.py",
+    "package:win": "npm run build && npm run build:backend:win && electron-builder --win nsis"
   },
   "dependencies": {
     "framer-motion": "^12.23.12",
@@ -41,6 +42,12 @@
       "electron/main.cjs",
       "electron/preload.cjs",
       "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "backend-dist/local-music-backend.exe",
+        "to": "backend/local-music-backend.exe"
+      }
     ],
     "win": {
       "target": "nsis"

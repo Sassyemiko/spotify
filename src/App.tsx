@@ -1,65 +1,12 @@
-import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent, type SyntheticEvent } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
+import { AudioDeckController } from './audio/AudioDeckController'
 import { runCrossfadeProof, type CrossfadeProof } from './audio/runCrossfadeProof'
-import { usePlayerStore, type QueueSong } from './store/player'
+import { peekNextIndex, usePlayerStore, type RepeatMode, type QueueSong } from './store/player'
 
 const TEST_DURATION_SECONDS = 6
-const artists = [
-  { name: 'Travis Scott', plays: '4.4M plays', initials: 'TS', color: 'cover-blue' },
-  { name: 'Billie Eilish', plays: '2.0M plays', initials: 'BE', color: 'cover-rose' },
-  { name: 'This Girl', plays: '1.8M plays', initials: 'TG', color: 'cover-teal' },
-  { name: 'Kanye', plays: '1.5M plays', initials: 'K', color: 'cover-orange' },
-  { name: 'Nicki Minaj', plays: '1.2M plays', initials: 'NM', color: 'cover-sand' },
-  { name: 'Starboy', plays: '1.0M plays', initials: 'SB', color: 'cover-red' },
-]
-interface Track {
-  title: string
-  artist: string
-  length: string
-  initials: string
-  color: string
-  genre: string
-}
-
-interface Playlist {
-  name: string
-  description: string
-  trackTitles: string[]
-}
-
-const featuredTrack: Track = {
-  title: 'In My Feelings',
-  artist: 'Camila Cabello',
-  length: '3:42',
-  initials: 'IM',
-  color: 'cover-orange',
-  genre: 'Pop',
-}
-const tracks: Track[] = [
-  { title: 'Havana', artist: 'Camila Cabello', length: '3:45', initials: 'H', color: 'cover-orange', genre: 'Pop' },
-  { title: 'Jesus Is King', artist: 'Kanye West', length: '3:45', initials: 'J', color: 'cover-sand', genre: 'Hip Hop' },
-  { title: 'Closer', artist: 'The Chainsmokers', length: '3:45', initials: 'C', color: 'cover-rose', genre: 'Electronic' },
-  { title: 'Lean On', artist: 'Major Lazer, DJ Snake', length: '3:45', initials: 'L', color: 'cover-violet', genre: 'Dance' },
-]
-const allTracks = [featuredTrack, ...tracks]
-const genres = [
-  { name: 'Dance', color: 'genre-blue' },
-  { name: 'Electronic', color: 'genre-sand' },
-  { name: 'Alternative', color: 'genre-orange' },
-  { name: 'Hip Hop', color: 'genre-teal' },
-  { name: 'Classical', color: 'genre-rose' },
-  { name: 'Pop', color: 'genre-violet' },
-]
-const releases = [
-  { title: 'The Times', artist: 'Bob Dylan', initials: 'BD', color: 'cover-sand' },
-  { title: 'The Goat', artist: 'Polo G', initials: 'PG', color: 'cover-rose' },
-  { title: 'Tiger & Roses', artist: 'Lilac Bloom', initials: 'LR', color: 'cover-violet' },
-  { title: 'Spectrum', artist: 'Wolfchild', initials: 'SP', color: 'cover-teal' },
-  { title: 'Violet', artist: 'Fendi Gyal', initials: 'V', color: 'cover-orange' },
-  { title: 'Privacy', artist: 'Cardi B', initials: 'P', color: 'cover-blue' },
-]
-
-type View = 'home' | 'artist' | 'folder' | 'genres' | 'recent' | 'favorites' | 'playlist' | 'ai' | 'wrapped' | 'blend'
+const coverColors = ['cover-blue', 'cover-rose', 'cover-teal', 'cover-orange', 'cover-sand', 'cover-violet']
+const genreColors = ['genre-blue', 'genre-sand', 'genre-orange', 'genre-teal', 'genre-rose', 'genre-violet']
 
 interface LibrarySong {
   id: number
@@ -70,6 +17,30 @@ interface LibrarySong {
   genre?: string
   duration_seconds: number
 }
+
+interface Track extends LibrarySong {
+  title: string
+  artist: string
+  length: string
+  initials: string
+  color: string
+  genre: string
+}
+
+interface GenreOption {
+  name: string
+  color: string
+  count: number
+}
+
+interface Playlist {
+  id: number
+  name: string
+  description: string
+  songs: LibrarySong[]
+}
+
+type View = 'home' | 'artist' | 'folder' | 'genres' | 'recent' | 'favorites' | 'playlist' | 'ai' | 'wrapped' | 'blend'
 
 interface RecommendedSong extends LibrarySong {
   similarity: number
@@ -157,11 +128,12 @@ function loadMusicFolderSettings(): MusicFolderSettings {
 
 function App() {
   const [view, setView] = useState<View>('home')
-  const [activeArtist, setActiveArtist] = useState('Hannah Wants')
+  const [activeArtist, setActiveArtist] = useState('')
   const [selectedGenre, setSelectedGenre] = useState<string | null>(null)
   const [favoriteTitles, setFavoriteTitles] = useState<string[]>([])
   const [recentTitles, setRecentTitles] = useState<string[]>([])
   const [playlists, setPlaylists] = useState<Playlist[]>([])
+  const [playlistMessage, setPlaylistMessage] = useState('')
   const [selectedPlaylist, setSelectedPlaylist] = useState('')
   const [isCreatePlaylistOpen, setIsCreatePlaylistOpen] = useState(false)
   const [playlistDraft, setPlaylistDraft] = useState('')
@@ -174,6 +146,7 @@ function App() {
   const [historyMessage, setHistoryMessage] = useState('')
   const [playbackSeconds, setPlaybackSeconds] = useState(0)
   const [playbackDuration, setPlaybackDuration] = useState(0)
+  const [volume, setVolume] = useState(0.65)
   const [lyrics, setLyrics] = useState<LyricsResult | null>(null)
   const [isLoadingLyrics, setIsLoadingLyrics] = useState(false)
   const [isLyricsOpen, setIsLyricsOpen] = useState(false)
@@ -186,6 +159,7 @@ function App() {
   const [aiPrompt, setAiPrompt] = useState('')
   const [aiSongs, setAiSongs] = useState<RecommendedSong[]>([])
   const [aiError, setAiError] = useState('')
+  const [aiSavedPlaylistName, setAiSavedPlaylistName] = useState('')
   const [aiSearchMethod, setAiSearchMethod] = useState('')
   const [isGeneratingPlaylist, setIsGeneratingPlaylist] = useState(false)
   const [tasteProfileName, setTasteProfileName] = useState('My taste')
@@ -196,6 +170,9 @@ function App() {
   const searchInputRef = useRef<HTMLInputElement>(null)
   const isChoosingFolderRef = useRef(false)
   const audioRef = useRef<HTMLAudioElement>(null)
+  const secondAudioRef = useRef<HTMLAudioElement>(null)
+  const audioControllerRef = useRef<AudioDeckController | null>(null)
+  const failedPlaybackSongIdsRef = useRef(new Set<number>())
   const playSessionRef = useRef<{ startedAt: number; playId: Promise<number | null> } | null>(null)
   const {
     audioProofStatus,
@@ -205,10 +182,16 @@ function App() {
     queue,
     currentIndex,
     isPlaying,
+    shuffle,
+    repeatMode,
+    shuffleBag,
+    shuffleFuture,
     setQueue,
     addToQueue,
     clearQueue,
     playAt,
+    toggleShuffle,
+    cycleRepeatMode,
     next,
     previous,
     setIsPlaying,
@@ -218,31 +201,142 @@ function App() {
   const timerRef = useRef<number | null>(null)
   const currentSong = currentIndex >= 0 ? queue[currentIndex] : null
 
+  function getAudioController(): AudioDeckController | null {
+    if (audioControllerRef.current) return audioControllerRef.current
+    const firstDeck = audioRef.current
+    const secondDeck = secondAudioRef.current
+    if (!firstDeck || !secondDeck) return null
+
+    try {
+      audioControllerRef.current = new AudioDeckController([firstDeck, secondDeck])
+      return audioControllerRef.current
+    } catch (cause) {
+      setHistoryMessage(cause instanceof Error ? `Web Audio could not start: ${cause.message}` : 'Web Audio could not start.')
+      return null
+    }
+  }
+
+  function getActiveAudio(): HTMLAudioElement | null {
+    return audioControllerRef.current?.activeAudio ?? audioRef.current
+  }
+
+  function getSongAudioUrl(song: QueueSong): string {
+    return `http://127.0.0.1:8000/audio/${song.id}`
+  }
+
+  async function loadPlaylists(): Promise<void> {
+    const response = await fetch('http://127.0.0.1:8000/playlists')
+    const data = (await response.json()) as { detail?: string; playlists?: Playlist[] }
+    if (!response.ok) throw new Error(data.detail || 'Could not load your playlists.')
+    if (!Array.isArray(data.playlists)) throw new Error('The library returned an invalid playlist list.')
+    setPlaylists(data.playlists)
+  }
+
+  function uniquePlaylistName(baseName: string): string {
+    const base = baseName.trim() || 'AI playlist'
+    const taken = new Set(playlists.map((playlist) => playlist.name.toLowerCase()))
+    if (!taken.has(base.toLowerCase())) return base
+    let suffix = 2
+    while (taken.has(`${base} ${suffix}`.toLowerCase())) suffix += 1
+    return `${base} ${suffix}`
+  }
+
+  async function persistPlaylistSongs(playlistId: number, songs: LibrarySong[]): Promise<void> {
+    for (const song of songs) {
+      const response = await fetch(`http://127.0.0.1:8000/playlists/${playlistId}/songs`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ song_id: song.id }),
+      })
+      if (!response.ok && response.status !== 409) {
+        const data = (await response.json()) as { detail?: string }
+        throw new Error(data.detail || 'Could not save songs to this playlist.')
+      }
+    }
+  }
+
   useEffect(() => {
-    void loadLibrarySongs()
+    let cancelled = false
+
+    async function initializeLibrary() {
+      await loadLibrarySongs()
+      if (cancelled) return
+
+      for (const folder of musicFolderSettings.folders) {
+        if (cancelled) return
+        await scanMusicFolder(folder)
+      }
+
+      try {
+        await loadPlaylists()
+      } catch (cause) {
+        if (!cancelled) {
+          setPlaylistMessage(cause instanceof Error ? cause.message : 'Could not load your playlists.')
+        }
+      }
+    }
+
+    void initializeLibrary()
+    void loadPlaylists().catch((cause) => {
+      setPlaylistMessage(cause instanceof Error ? cause.message : 'Could not load your playlists.')
+    })
     return () => {
+      cancelled = true
       finishPlayHistory()
       if (timerRef.current !== null) window.clearInterval(timerRef.current)
       proofRef.current?.stop()
+      audioControllerRef.current?.dispose()
     }
   }, [])
 
   useEffect(() => {
-    const audio = audioRef.current
-    if (!audio) return
     if (!currentSong) {
-      audio.pause()
+      audioControllerRef.current?.pause()
+      audioRef.current?.pause()
       setIsPlaying(false)
       return
     }
 
-    setPlaybackSeconds(0)
-    setPlaybackDuration(currentSong.duration_seconds)
-    void audio.play().catch(() => {
-      setIsPlaying(false)
-      setHistoryMessage('Could not play this song. Check that the library backend is running.')
+    const audio = getActiveAudio()
+    if (!audio) return
+    const controller = getAudioController()
+    const sourceChanged = controller
+      ? controller.setCurrentSource(getSongAudioUrl(currentSong))
+      : audio.getAttribute('src') !== getSongAudioUrl(currentSong)
+    if (!controller && sourceChanged) {
+      audio.src = getSongAudioUrl(currentSong)
+      audio.load()
+    }
+    const upcomingIndex = peekNextIndex(usePlayerStore.getState())
+    const nextSong = upcomingIndex >= 0 ? queue[upcomingIndex] : null
+    controller?.preloadNext(nextSong && nextSong.id !== currentSong.id ? getSongAudioUrl(nextSong) : null)
+    setPlaybackSeconds(sourceChanged ? 0 : audio.currentTime)
+    const mediaDuration = audio.duration
+    const songDuration = currentSong.duration_seconds
+    setPlaybackDuration(
+      !sourceChanged && Number.isFinite(mediaDuration) && mediaDuration > 0
+        ? mediaDuration
+        : Number.isFinite(songDuration) && songDuration > 0 ? songDuration : 0,
+    )
+    void (controller ? controller.playActive() : audio.play()).catch((cause) => {
+      handlePlaybackStartFailure(currentSong, audio, cause)
     })
   }, [currentIndex, currentSong?.id, setIsPlaying])
+
+  useEffect(() => {
+    if (!currentSong) return
+    const controller = audioControllerRef.current
+    if (!controller) return
+    const upcomingIndex = peekNextIndex(usePlayerStore.getState())
+    const nextSong = upcomingIndex >= 0 ? queue[upcomingIndex] : null
+    controller.preloadNext(nextSong && nextSong.id !== currentSong.id ? getSongAudioUrl(nextSong) : null)
+  }, [currentIndex, currentSong?.id, queue, shuffle, repeatMode, shuffleBag, shuffleFuture])
+
+  useEffect(() => {
+    for (const audio of [audioRef.current, secondAudioRef.current]) {
+      if (audio) audio.volume = volume
+    }
+  }, [volume])
 
   useEffect(() => {
     if (!currentSong) {
@@ -311,15 +405,22 @@ function App() {
     return () => window.removeEventListener('keydown', focusSearch)
   }, [])
 
-  async function loadLibrarySongs() {
+  async function loadLibrarySongs(): Promise<LibrarySong[] | null> {
     try {
       const response = await fetch('http://127.0.0.1:8000/songs')
       if (!response.ok) throw new Error('Could not read the song library.')
-      const data = (await response.json()) as { songs: LibrarySong[] }
+      const data = (await response.json()) as { songs: LibrarySong[]; unavailable_count?: number }
+      if (!Array.isArray(data.songs)) throw new Error('The library returned an invalid song list.')
       setLibrarySongs(data.songs)
-      setLibraryMessage(`${data.songs.length} songs in your library`)
+      const unavailableCount = data.unavailable_count ?? 0
+      const unavailableMessage = unavailableCount > 0
+        ? ` · ${unavailableCount} saved tracks are missing; rescan their folders`
+        : ''
+      setLibraryMessage(`${data.songs.length} songs in your library${unavailableMessage}`)
+      return data.songs
     } catch {
       setLibraryMessage('Library backend is not running.')
+      return null
     }
   }
 
@@ -332,11 +433,28 @@ function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ folder }),
       })
-      const data = (await response.json()) as { detail?: string; found?: number; songs?: LibrarySong[] }
+      const data = (await response.json()) as {
+        detail?: string
+        found?: number
+        duplicates_removed?: number
+        unavailable_count?: number
+        songs?: LibrarySong[]
+      }
       if (!response.ok) throw new Error(data.detail || 'Could not scan this folder.')
       if (!data.songs || data.found === undefined) throw new Error('The library returned an invalid scan result.')
       setLibrarySongs(data.songs)
-      setLibraryMessage(`Scanned ${data.found} music files in this folder`)
+      const duplicatesRemoved = data.duplicates_removed ?? 0
+      const duplicateMessage = duplicatesRemoved === 1
+        ? ' · removed 1 duplicate'
+        : duplicatesRemoved > 1
+          ? ` · removed ${duplicatesRemoved} duplicates`
+          : ''
+      const unavailableCount = data.unavailable_count ?? 0
+      const unavailableMessage = unavailableCount > 0
+        ? ` · ${unavailableCount} saved tracks are missing; rescan their folders`
+        : ''
+      setLibraryMessage(`Scanned ${data.found} music files in this folder${duplicateMessage}${unavailableMessage}`)
+      await loadPlaylists().catch(() => undefined)
     } catch (cause) {
       setLibraryMessage(cause instanceof Error ? cause.message : 'Could not scan this folder.')
     } finally {
@@ -344,9 +462,9 @@ function App() {
     }
   }
 
-  function startPlayHistory() {
-    if (!currentSong || playSessionRef.current) return
-    const songId = currentSong.id
+  function startPlayHistory(song: QueueSong | null = currentSong) {
+    if (!song || playSessionRef.current) return
+    const songId = song.id
     const playId = fetch('http://127.0.0.1:8000/history/play', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -362,8 +480,8 @@ function App() {
         return null
       })
     playSessionRef.current = { startedAt: performance.now(), playId }
-    setHistoryMessage('')
-    setRecentTitles((current) => [currentSong.title, ...current.filter((title) => title !== currentSong.title)].slice(0, 20))
+    setHistoryMessage((message) => message.startsWith('Skipped ') ? message : '')
+    setRecentTitles((current) => [song.title, ...current.filter((title) => title !== song.title)].slice(0, 20))
   }
 
   function finishPlayHistory() {
@@ -387,17 +505,89 @@ function App() {
   }
 
   async function togglePlayback() {
-    const audio = audioRef.current
+    const audio = getActiveAudio()
     if (!audio || !currentSong) return
     if (audio.paused) {
       try {
-        await audio.play()
-      } catch {
-        setHistoryMessage('Could not start playback. Check the audio file and library backend.')
+        const controller = getAudioController()
+        failedPlaybackSongIdsRef.current.delete(currentSong.id)
+        await (controller ? controller.playActive() : audio.play())
+      } catch (cause) {
+        handlePlaybackStartFailure(currentSong, audio, cause)
       }
     } else {
-      audio.pause()
+      const controller = audioControllerRef.current
+      if (controller) controller.pause()
+      else audio.pause()
     }
+  }
+
+  function skipToNext() {
+    failedPlaybackSongIdsRef.current.clear()
+    setHistoryMessage('')
+    next()
+  }
+
+  function skipToPrevious() {
+    failedPlaybackSongIdsRef.current.clear()
+    setHistoryMessage('')
+    previous()
+  }
+
+  function startQueue(songs: LibrarySong[]) {
+    failedPlaybackSongIdsRef.current.clear()
+    setHistoryMessage('')
+    setQueue(songs)
+  }
+
+  function playFromList(songs: LibrarySong[], selectedSong: LibrarySong) {
+    const selectedIndex = songs.findIndex((song) => song.id === selectedSong.id)
+    const queue = selectedIndex < 0
+      ? [selectedSong, ...songs]
+      : [...songs.slice(selectedIndex), ...songs.slice(0, selectedIndex)]
+    startQueue(queue)
+  }
+
+  function playQueueAt(index: number) {
+    const song = queue[index]
+    if (song) failedPlaybackSongIdsRef.current.delete(song.id)
+    setHistoryMessage('')
+    playAt(index)
+  }
+
+  function handlePlaybackStartFailure(song: QueueSong, audio: HTMLAudioElement, cause: unknown) {
+    const state = usePlayerStore.getState()
+    if (state.queue[state.currentIndex]?.id !== song.id) return
+
+    const message = getAudioPlaybackStartError(cause, audio)
+    setIsPlaying(false)
+    finishPlayHistory()
+    const isMediaFailure = Boolean(audio.error)
+      || (cause instanceof DOMException && cause.name === 'NotSupportedError')
+    if (!isMediaFailure) {
+      setHistoryMessage(message)
+      return
+    }
+
+    failedPlaybackSongIdsRef.current.add(song.id)
+    for (let offset = 1; offset < state.queue.length; offset += 1) {
+      const candidateIndex = (state.currentIndex + offset) % state.queue.length
+      const candidate = state.queue[candidateIndex]
+      if (failedPlaybackSongIdsRef.current.has(candidate.id)) continue
+
+      setHistoryMessage(`Skipped ${song.title}: ${message}`)
+      playAt(candidateIndex)
+      return
+    }
+
+    setHistoryMessage(`No playable tracks remain in the queue. ${message}`)
+  }
+
+  function handleAudioTimeUpdate(event: SyntheticEvent<HTMLAudioElement>) {
+    const audio = event.currentTarget
+    const controller = audioControllerRef.current
+    if (controller && !controller.isActive(audio)) return
+    if (Number.isFinite(audio.currentTime)) setPlaybackSeconds(audio.currentTime)
   }
 
   async function generateAIPlaylist(event: FormEvent<HTMLFormElement>) {
@@ -406,6 +596,7 @@ function App() {
 
     setIsGeneratingPlaylist(true)
     setAiError('')
+    setAiSavedPlaylistName('')
     try {
       const response = await fetch('http://127.0.0.1:8000/playlists/ai', {
         method: 'POST',
@@ -416,9 +607,28 @@ function App() {
       if (!response.ok) throw new Error(data.detail || 'Could not generate a playlist.')
       setAiSongs(data.songs)
       setAiSearchMethod(data.vector_search)
-      if (data.songs.length === 0) setAiError('Scan some music into your library first.')
+      if (data.songs.length === 0) {
+        setAiError('Scan some music into your library first.')
+        return
+      }
+
+      const name = uniquePlaylistName(aiPrompt.trim())
+      const created = await fetch('http://127.0.0.1:8000/playlists', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, description: `AI playlist: ${aiPrompt.trim()}` }),
+      })
+      const createdData = (await created.json()) as { detail?: string; playlist?: Playlist }
+      if (!created.ok || !createdData.playlist) {
+        throw new Error(createdData.detail || 'Could not save this playlist.')
+      }
+      await persistPlaylistSongs(createdData.playlist.id, data.songs)
+      await loadPlaylists()
+      setSelectedPlaylist(name)
+      setAiSavedPlaylistName(name)
     } catch (cause) {
       setAiSongs([])
+      setAiSavedPlaylistName('')
       setAiError(cause instanceof Error ? cause.message : 'Could not generate a playlist.')
     } finally {
       setIsGeneratingPlaylist(false)
@@ -561,7 +771,9 @@ function App() {
         return
       }
 
-      saveMusicFolderSettings([...musicFolderSettings.folders, selectedFolder], true)
+      if (saveMusicFolderSettings([...musicFolderSettings.folders, selectedFolder], true)) {
+        await scanMusicFolder(selectedFolder)
+      }
     } catch (cause) {
       setMusicFolderSettings((current) => ({
         ...current,
@@ -585,25 +797,48 @@ function App() {
     saveMusicFolderSettings(folders, true)
   }
 
-  function addTrackToPlaylist(title: string) {
-    setPlaylists((current) => current.map((playlist) =>
-      playlist.name === selectedPlaylist && !playlist.trackTitles.includes(title)
-        ? { ...playlist, trackTitles: [...playlist.trackTitles, title] }
-        : playlist,
-    ))
+  async function addTrackToPlaylist(track: Track) {
+    const playlist = playlists.find((item) => item.name === selectedPlaylist)
+    if (!playlist) return
+
+    try {
+      const response = await fetch(`http://127.0.0.1:8000/playlists/${playlist.id}/songs`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ song_id: track.id }),
+      })
+      const data = (await response.json()) as { detail?: string }
+      if (!response.ok) throw new Error(data.detail || 'Could not add this song to the playlist.')
+      await loadPlaylists()
+      setPlaylistMessage('')
+    } catch (cause) {
+      setPlaylistMessage(cause instanceof Error ? cause.message : 'Could not add this song to the playlist.')
+    }
   }
 
-  function removeTrackFromPlaylist(title: string) {
-    setPlaylists((current) => current.map((playlist) =>
-      playlist.name === selectedPlaylist
-        ? { ...playlist, trackTitles: playlist.trackTitles.filter((trackTitle) => trackTitle !== title) }
-        : playlist,
-    ))
+  async function removeTrackFromPlaylist(track: Track) {
+    const playlist = playlists.find((item) => item.name === selectedPlaylist)
+    if (!playlist) return
+
+    try {
+      const response = await fetch(
+        `http://127.0.0.1:8000/playlists/${playlist.id}/songs/${track.id}`,
+        { method: 'DELETE' },
+      )
+      const data = (await response.json()) as { detail?: string }
+      if (!response.ok) throw new Error(data.detail || 'Could not remove this song from the playlist.')
+      await loadPlaylists()
+      setPlaylistMessage('')
+    } catch (cause) {
+      setPlaylistMessage(cause instanceof Error ? cause.message : 'Could not remove this song from the playlist.')
+    }
   }
 
-  function savePlaylistDetails(name: string, description: string): string | null {
+  async function savePlaylistDetails(name: string, description: string): Promise<string | null> {
+    const playlist = playlists.find((item) => item.name === selectedPlaylist)
     const trimmedName = name.trim()
     if (!trimmedName) return 'Enter a playlist name.'
+    if (!playlist) return 'This playlist is no longer available.'
 
     const duplicate = playlists.some(
       (playlist) =>
@@ -612,13 +847,21 @@ function App() {
     )
     if (duplicate) return 'A playlist with that name already exists.'
 
-    setPlaylists((current) => current.map((playlist) =>
-      playlist.name === selectedPlaylist
-        ? { ...playlist, name: trimmedName, description: description.trim() }
-        : playlist,
-    ))
-    setSelectedPlaylist(trimmedName)
-    return null
+    try {
+      const response = await fetch(`http://127.0.0.1:8000/playlists/${playlist.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: trimmedName, description: description.trim() }),
+      })
+      const data = (await response.json()) as { detail?: string }
+      if (!response.ok) throw new Error(data.detail || 'Could not save playlist details.')
+      await loadPlaylists()
+      setSelectedPlaylist(trimmedName)
+      setPlaylistMessage('')
+      return null
+    } catch (cause) {
+      return cause instanceof Error ? cause.message : 'Could not save playlist details.'
+    }
   }
 
   function toggleFavorite(title: string) {
@@ -627,21 +870,43 @@ function App() {
     )
   }
 
-  function createPlaylist(event: FormEvent<HTMLFormElement>) {
+  async function createPlaylist(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const name = playlistDraft.trim()
     if (!name) return
 
     const existing = playlists.find((playlist) => playlist.name.toLowerCase() === name.toLowerCase())
-    const playlist = existing?.name ?? name
-    if (!existing) {
-      setPlaylists((current) => [...current, { name, description: '', trackTitles: [] }])
+    if (existing) {
+      setSelectedPlaylist(existing.name)
+      setSearch('')
+      setView('playlist')
+      setPlaylistDraft('')
+      setIsCreatePlaylistOpen(false)
+      return
     }
-    setSelectedPlaylist(playlist)
-    setSearch('')
-    setView('playlist')
-    setPlaylistDraft('')
-    setIsCreatePlaylistOpen(false)
+
+    try {
+      const response = await fetch('http://127.0.0.1:8000/playlists', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, description: '' }),
+      })
+      const data = (await response.json()) as { detail?: string; playlist?: Playlist }
+      if (!response.ok) throw new Error(data.detail || 'Could not create this playlist.')
+      const createdPlaylist = data.playlist
+      if (!createdPlaylist) throw new Error('The library did not return the created playlist.')
+      setPlaylists((current) => current.some((playlist) => playlist.id === createdPlaylist.id)
+        ? current
+        : [...current, createdPlaylist])
+      setSelectedPlaylist(createdPlaylist.name)
+      setSearch('')
+      setView('playlist')
+      setPlaylistDraft('')
+      setIsCreatePlaylistOpen(false)
+      setPlaylistMessage('')
+    } catch (cause) {
+      setPlaylistMessage(cause instanceof Error ? cause.message : 'Could not create this playlist.')
+    }
   }
 
   function openCreatePlaylist() {
@@ -650,28 +915,21 @@ function App() {
     setIsCreatePlaylistOpen(true)
   }
 
-  const filteredTracks = tracks.filter((track) =>
-    `${track.title} ${track.artist}`.toLowerCase().includes(search.toLowerCase()),
-  )
-  const savedLibraryTracks = librarySongs.map(toTrack)
-  const availablePlaylistTracks = [
-    ...allTracks,
-    ...savedLibraryTracks.filter((track) => !allTracks.some((demo) => demo.title === track.title)),
-  ]
+  const libraryTracks = librarySongs.map(toTrack)
+  const libraryGenres = getGenreOptions(libraryTracks)
+  const availablePlaylistTracks = libraryTracks
   const normalizedSearch = search.trim().toLowerCase()
   const searchResults = availablePlaylistTracks.filter((track) =>
     `${track.title} ${track.artist} ${track.genre}`.toLowerCase().includes(normalizedSearch),
   )
-  const favoriteTracks = allTracks.filter((track) => favoriteTitles.includes(track.title))
-  const favoriteLibraryTracks = savedLibraryTracks.filter((track) => favoriteTitles.includes(track.title))
+  const favoriteTracks = libraryTracks.filter((track) => favoriteTitles.includes(track.title))
   const recentTracks = recentTitles
     .map((title) => availablePlaylistTracks.find((track) => track.title === title))
     .filter((track): track is Track => track !== undefined)
-  const allFavoriteTracks = [
-    ...favoriteTracks,
-    ...favoriteLibraryTracks.filter((track) => !favoriteTracks.some((demo) => demo.title === track.title)),
-  ]
-  const selectedGenreTracks = allTracks.filter((track) => track.genre === selectedGenre)
+  const selectedGenreTracks = selectedGenre
+    ? libraryTracks.filter((track) => track.genre === selectedGenre)
+    : libraryTracks
+  const activeArtistTracks = libraryTracks.filter((track) => track.artist === activeArtist)
   const activePlaylist = playlists.find((playlist) => playlist.name === selectedPlaylist)
   const tasteMatchScore = calculateTasteMatch(localTasteProfile, friendTasteProfile)
   const tasteProfileMismatch = Boolean(
@@ -693,7 +951,12 @@ function App() {
               setSelectedGenre(null)
               navigateTo('genres')
             }} />
-            <NavItem icon="♙" label="Artists" active={view === 'artist'} onClick={() => showArtist('Hannah Wants')} />
+            <NavItem
+              icon="♙"
+              label="Artists"
+              active={view === 'artist'}
+              onClick={() => libraryTracks[0] ? showArtist(libraryTracks[0].artist) : openLocalLibrary()}
+            />
           </NavGroup>
           <NavGroup title="Library">
             <NavItem icon="◷" label="Recent" active={view === 'recent'} onClick={() => navigateTo('recent')} />
@@ -706,7 +969,7 @@ function App() {
               <NavItem
                 icon="♫"
                 label={playlist.name}
-                key={playlist.name}
+                key={playlist.id}
                 active={view === 'playlist' && selectedPlaylist === playlist.name}
                 onClick={() => {
                   setSelectedPlaylist(playlist.name)
@@ -757,6 +1020,28 @@ function App() {
             />
           ) : view === 'home' ? (
             <HomeView
+              tracks={libraryTracks}
+              genres={libraryGenres}
+              libraryMessage={libraryMessage}
+              isScanningFolder={isScanningFolder}
+              currentSongId={currentSong?.id}
+              isPlaying={isPlaying}
+              playbackSeconds={playbackSeconds}
+              playbackDuration={playbackDuration}
+              lyrics={lyrics}
+              isLoadingLyrics={isLoadingLyrics}
+              onOpenLocalLibrary={openLocalLibrary}
+              onOpenLyrics={() => setIsLyricsOpen(true)}
+              onTogglePlayback={() => void togglePlayback()}
+              onSeek={(seconds) => {
+                const audio = getActiveAudio()
+                if (!audio || !Number.isFinite(seconds)) return
+                audio.currentTime = seconds
+                setPlaybackSeconds(seconds)
+              }}
+              onPlayTrack={(song) => playFromList(libraryTracks, song)}
+              onNext={skipToNext}
+              onPrevious={skipToPrevious}
               onArtistClick={showArtist}
               onGenreClick={(genre) => {
                 setSelectedGenre(genre)
@@ -764,13 +1049,14 @@ function App() {
               }}
               onToggleFavorite={toggleFavorite}
               favoriteTitles={favoriteTitles}
-              filteredTracks={filteredTracks}
             />
           ) : view === 'artist' ? (
             <CollectionView
               artistName={activeArtist}
-              isFolder={false}
-              onArtistClick={showArtist}
+              tracks={activeArtistTracks}
+              onPlayTrack={(song) => playFromList(activeArtistTracks, song)}
+              favoriteTitles={favoriteTitles}
+              onToggleFavorite={toggleFavorite}
             />
           ) : view === 'folder' ? (
             <LocalLibraryView
@@ -783,7 +1069,7 @@ function App() {
               onAddFolder={() => void addMusicFolder()}
               onRemoveFolder={removeMusicFolder}
               onScanFolder={scanMusicFolder}
-              onPlaySong={(song) => setQueue([song])}
+              onPlaySong={(song) => playFromList(libraryTracks, song)}
               onAddToQueue={addToQueue}
               favoriteTitles={favoriteTitles}
               onToggleFavorite={toggleFavorite}
@@ -792,6 +1078,7 @@ function App() {
             <GenresView
               selectedGenre={selectedGenre}
               tracks={selectedGenreTracks}
+              genres={libraryGenres}
               onSelectGenre={setSelectedGenre}
               onToggleFavorite={toggleFavorite}
               favoriteTitles={favoriteTitles}
@@ -801,7 +1088,7 @@ function App() {
           ) : view === 'favorites' ? (
             <TrackCollection
               title="Your favorites"
-              tracks={allFavoriteTracks}
+              tracks={favoriteTracks}
               emptyMessage="No favorites yet. Add a song with the heart button."
               favoriteTitles={favoriteTitles}
               onToggleFavorite={toggleFavorite}
@@ -810,6 +1097,12 @@ function App() {
             <PlaylistView
               playlist={activePlaylist}
               tracks={availablePlaylistTracks}
+              message={playlistMessage}
+              onPlayTrack={(song) => playFromList(
+                activePlaylist.songs.map(toTrack),
+                song,
+              )}
+              onPlayPlaylist={() => startQueue(activePlaylist.songs)}
               onAddTrack={addTrackToPlaylist}
               onRemoveTrack={removeTrackFromPlaylist}
               onSaveDetails={savePlaylistDetails}
@@ -819,11 +1112,12 @@ function App() {
               prompt={aiPrompt}
               songs={aiSongs}
               error={aiError}
+              savedPlaylistName={aiSavedPlaylistName}
               searchMethod={aiSearchMethod}
               isGenerating={isGeneratingPlaylist}
               onPromptChange={setAiPrompt}
               onSubmit={generateAIPlaylist}
-              onPlayPlaylist={() => setQueue(aiSongs)}
+              onPlayPlaylist={() => startQueue(aiSongs)}
               onAddSong={addToQueue}
             />
           ) : view === 'wrapped' ? (
@@ -857,24 +1151,65 @@ function App() {
           ) : null}
         </div>
 
-        <audio
-          ref={audioRef}
-          src={currentSong ? `http://127.0.0.1:8000/audio/${currentSong.id}` : undefined}
-          onPlay={() => {
-            setIsPlaying(true)
-            startPlayHistory()
-          }}
-          onPause={() => {
-            setIsPlaying(false)
-            finishPlayHistory()
-          }}
-          onTimeUpdate={(event) => setPlaybackSeconds(event.currentTarget.currentTime)}
-          onLoadedMetadata={(event) => setPlaybackDuration(event.currentTarget.duration || currentSong?.duration_seconds || 0)}
-          onEnded={() => {
-            finishPlayHistory()
-            next()
-          }}
-        />
+        {[audioRef, secondAudioRef].map((audioDeckRef, index) => (
+          <audio
+            key={index}
+            ref={audioDeckRef}
+            preload="auto"
+            hidden
+            onPlay={(event) => {
+              const controller = audioControllerRef.current
+              if (controller && !controller.isActive(event.currentTarget)) return
+              setIsPlaying(true)
+              startPlayHistory(currentSong)
+            }}
+            onPause={(event) => {
+              const controller = audioControllerRef.current
+              if (controller && !controller.isActive(event.currentTarget)) return
+              setIsPlaying(false)
+              finishPlayHistory()
+            }}
+            onTimeUpdate={handleAudioTimeUpdate}
+            onLoadedMetadata={(event) => {
+              const controller = audioControllerRef.current
+              if (controller && !controller.isActive(event.currentTarget)) return
+              const mediaDuration = event.currentTarget.duration
+              const songDuration = currentSong?.duration_seconds ?? 0
+              setPlaybackDuration(
+                Number.isFinite(mediaDuration) && mediaDuration > 0
+                  ? mediaDuration
+                  : Number.isFinite(songDuration) && songDuration > 0 ? songDuration : 0,
+              )
+            }}
+            onEnded={(event) => {
+              const controller = audioControllerRef.current
+              if (controller && !controller.isActive(event.currentTarget)) return
+              finishPlayHistory()
+              if (repeatMode === 'one') {
+                event.currentTarget.currentTime = 0
+                void (controller ? controller.playActive() : event.currentTarget.play()).catch((cause) => {
+                  if (currentSong) handlePlaybackStartFailure(currentSong, event.currentTarget, cause)
+                })
+                return
+              }
+              const upcomingIndex = peekNextIndex(usePlayerStore.getState())
+              const nextSong = upcomingIndex >= 0 ? queue[upcomingIndex] : null
+              if (nextSong && nextSong.id !== currentSong?.id) {
+                controller?.activatePreloadedNext(getSongAudioUrl(nextSong))
+              }
+              next()
+            }}
+            onError={(event) => {
+              const controller = audioControllerRef.current
+              if (!currentSong || (controller && !controller.isActive(event.currentTarget))) return
+              handlePlaybackStartFailure(
+                currentSong,
+                event.currentTarget,
+                new Error('The audio stream failed to load.'),
+              )
+            }}
+          />
+        ))}
         <PlayerBar
           audioProofStatus={audioProofStatus}
           elapsedSeconds={elapsedSeconds}
@@ -883,16 +1218,23 @@ function App() {
           onRunTest={startAudioTest}
           currentSong={currentSong}
           isPlaying={isPlaying}
+          shuffle={shuffle}
+          repeatMode={repeatMode}
           playbackSeconds={playbackSeconds}
           playbackDuration={playbackDuration}
+          volume={volume}
           onTogglePlayback={() => void togglePlayback()}
-          onPrevious={previous}
-          onNext={next}
+          onPrevious={skipToPrevious}
+          onNext={skipToNext}
+          onToggleShuffle={toggleShuffle}
+          onCycleRepeat={cycleRepeatMode}
+          onVolumeChange={setVolume}
           onOpenQueue={() => setIsQueueOpen(true)}
           onOpenLyrics={() => setIsLyricsOpen(true)}
           onSeek={(seconds) => {
-            if (!audioRef.current) return
-            audioRef.current.currentTime = seconds
+            const audio = getActiveAudio()
+            if (!audio) return
+            audio.currentTime = seconds
             setPlaybackSeconds(seconds)
           }}
         />
@@ -900,7 +1242,7 @@ function App() {
           <QueueDialog
             queue={queue}
             currentIndex={currentIndex}
-            onPlayAt={(index) => playAt(index)}
+            onPlayAt={playQueueAt}
             onClear={() => {
               clearQueue()
               setIsQueueOpen(false)
@@ -915,8 +1257,9 @@ function App() {
             isLoading={isLoadingLyrics}
             playbackSeconds={playbackSeconds}
             onSeek={(seconds) => {
-              if (!audioRef.current) return
-              audioRef.current.currentTime = seconds
+              const audio = getActiveAudio()
+              if (!audio) return
+              audio.currentTime = seconds
               setPlaybackSeconds(seconds)
             }}
             onClose={() => setIsLyricsOpen(false)}
@@ -947,6 +1290,7 @@ function App() {
                 autoFocus
                 required
               />
+              {playlistMessage && <p className="dialog-error" role="alert">{playlistMessage}</p>}
               <div className="dialog-actions">
                 <button type="button" className="dialog-cancel" onClick={() => setIsCreatePlaylistOpen(false)}>Cancel</button>
                 <button type="submit" className="dialog-submit">Create playlist</button>
@@ -960,27 +1304,108 @@ function App() {
 }
 
 function HomeView({
+  tracks,
+  genres,
+  libraryMessage,
+  isScanningFolder,
+  currentSongId,
+  isPlaying,
+  playbackSeconds,
+  playbackDuration,
+  lyrics,
+  isLoadingLyrics,
+  onOpenLocalLibrary,
+  onOpenLyrics,
+  onTogglePlayback,
+  onSeek,
+  onPlayTrack,
+  onNext,
+  onPrevious,
   onArtistClick,
   onGenreClick,
   onToggleFavorite,
   favoriteTitles,
-  filteredTracks,
 }: {
+  tracks: Track[]
+  genres: GenreOption[]
+  libraryMessage: string
+  isScanningFolder: boolean
+  currentSongId?: number
+  isPlaying: boolean
+  playbackSeconds: number
+  playbackDuration: number
+  lyrics: LyricsResult | null
+  isLoadingLyrics: boolean
+  onOpenLocalLibrary: () => void
+  onOpenLyrics: () => void
+  onTogglePlayback: () => void
+  onSeek: (seconds: number) => void
+  onPlayTrack: (song: LibrarySong) => void
+  onNext: () => void
+  onPrevious: () => void
   onArtistClick: (artist: string) => void
   onGenreClick: (genre: string) => void
   onToggleFavorite: (title: string) => void
   favoriteTitles: string[]
-  filteredTracks: typeof tracks
 }) {
+  const featuredTrack = tracks.find((track) => track.id === currentSongId) ?? tracks[0]
+  const artistGroups = new Map<string, Track[]>()
+  for (const track of tracks) {
+    const songs = artistGroups.get(track.artist) ?? []
+    songs.push(track)
+    artistGroups.set(track.artist, songs)
+  }
+
+  if (!featuredTrack) {
+    return (
+      <motion.div className="library-page home-dashboard" key="home" initial={{ opacity: 0, y: 7 }} animate={{ opacity: 1, y: 0 }}>
+        <div className="library-page-heading">
+          <span className="eyebrow"><i /> Your music library</span>
+          <h1>Your music, in one place</h1>
+          <p>Music on this screen comes from folders in your local library.</p>
+        </div>
+        <div className="empty-library">
+          <span className="empty-library-icon">♫</span>
+          <h2>{isScanningFolder ? 'Scanning your music' : 'No songs in your library yet'}</h2>
+          <p>{libraryMessage || 'Add a music folder to see your songs, artists, and genres here.'}</p>
+          <button className="primary-button" onClick={onOpenLocalLibrary}>
+            Add a music folder
+          </button>
+        </div>
+      </motion.div>
+    )
+  }
+
+  const artistEntries = [...artistGroups.entries()].slice(0, 6)
+  const playerTrack = featuredTrack
+  const isCurrentTrack = currentSongId === playerTrack.id
+  const currentSeconds = isCurrentTrack && Number.isFinite(playbackSeconds) ? playbackSeconds : 0
+  const fallbackDuration = Number.isFinite(playerTrack.duration_seconds) && playerTrack.duration_seconds > 0
+    ? playerTrack.duration_seconds
+    : 0
+  const duration = isCurrentTrack && Number.isFinite(playbackDuration) && playbackDuration > 0
+    ? playbackDuration
+    : fallbackDuration
+  const progress = duration > 0 ? Math.min(100, (currentSeconds / duration) * 100) : 0
+  const lyricLines = parseLyrics(lyrics?.synced_lyrics || '')
+  const activeLyricIndex = lyricLines.reduce(
+    (active, line, index) => line.time <= currentSeconds ? index : active,
+    -1,
+  )
+  const activeLyric = lyricLines[activeLyricIndex]?.text
+
   return (
     <motion.div className="dashboard home-dashboard" key="home" initial={{ opacity: 0, y: 7 }} animate={{ opacity: 1, y: 0 }}>
       <section className="hero">
         <div className="hero-copy">
-          <span className="eyebrow"><i /> Trending new hits</span>
-          <h1>In My Feelings</h1>
-          <div className="hero-meta"><button onClick={() => onArtistClick('Camila Cabello')}>Camila Cabello</button><span>63 Million Plays</span></div>
+          <span className="eyebrow"><i /> From your library</span>
+          <h1>{featuredTrack.title}</h1>
+          <div className="hero-meta">
+            <button onClick={() => onArtistClick(featuredTrack.artist)}>{featuredTrack.artist}</button>
+            <span>{featuredTrack.album || 'Album not tagged'}</span>
+          </div>
           <div className="hero-actions">
-            <button className="primary-button">Listen Now <span>▶</span></button>
+            <button className="primary-button" onClick={() => onPlayTrack(featuredTrack)}>Listen Now <span>▶</span></button>
             <button
               className="round-button"
               aria-label={favoriteTitles.includes(featuredTrack.title) ? 'Remove from favorites' : 'Add to favorites'}
@@ -990,24 +1415,23 @@ function HomeView({
               {favoriteTitles.includes(featuredTrack.title) ? '♥' : '♡'}
             </button>
           </div>
-          <div className="hero-dots"><i className="selected" /><i /><i /><i /></div>
         </div>
         <div className="hero-portrait" aria-hidden="true">
           <div className="portrait-halo" />
           <div className="portrait-silhouette"><span /></div>
           <div className="portrait-shade" />
         </div>
-        <div className="hero-edge-controls"><span>⋮</span><span>⌄</span><span>⌃</span></div>
       </section>
 
       <section className="home-content-grid">
         <div className="home-left-column">
-          <Panel title="Top Artists" action="See all">
+          <Panel title="Artists in your library" action="See all">
             <div className="artist-strip">
-              {artists.map((artist) => (
-                <button className="artist-card" key={artist.name} onClick={() => onArtistClick(artist.name)}>
-                  <Cover initials={artist.initials} color={artist.color} />
-                  <strong>{artist.name}</strong><small>{artist.plays}</small>
+              {artistEntries.map(([artist, songs]) => (
+                <button className="artist-card" key={artist} onClick={() => onArtistClick(artist)}>
+                  <Cover initials={songs[0].initials} color={songs[0].color} />
+                  <strong>{artist}</strong>
+                  <small>{songs.length} {songs.length === 1 ? 'song' : 'songs'}</small>
                 </button>
               ))}
             </div>
@@ -1015,22 +1439,23 @@ function HomeView({
           <div className="home-bottom-grid">
             <Panel title="Genres" action="See all">
               <div className="genre-grid">
-                {genres.map((genre) => (
+                {genres.slice(0, 6).map((genre) => (
                   <button className={`genre-tile ${genre.color}`} key={genre.name} onClick={() => onGenreClick(genre.name)}>
-                  <span>{genre.name}</span>
+                    <span>{genre.name}</span>
                   </button>
                 ))}
+                {genres.length === 0 && <p className="empty-search">No genre tags found in your library</p>}
               </div>
             </Panel>
-            <Panel title="Top Charts" action="See all">
+            <Panel title="Your songs" action="See all">
               <div className="chart-list">
-                {filteredTracks.map((track, index) => (
-                  <div className="chart-row" key={track.title}>
+                {tracks.slice(0, 6).map((track, index) => (
+                  <div className="chart-row" key={track.id}>
                     <span className="rank">{String(index + 1).padStart(2, '0')}</span>
                     <Cover initials={track.initials} color={track.color} small />
                     <span className="chart-track"><strong>{track.title}</strong><small>{track.artist}</small></span>
                     <small className="track-duration">{track.length}</small>
-                    <button className="tiny-play" aria-label={`Play ${track.title}`}>▶</button>
+                    <button className="tiny-play" aria-label={`Play ${track.title}`} onClick={() => onPlayTrack(track)}>▶</button>
                     <button
                       className={`row-more ${favoriteTitles.includes(track.title) ? 'is-favorite' : ''}`}
                       aria-label={favoriteTitles.includes(track.title) ? `Remove ${track.title} from favorites` : `Add ${track.title} to favorites`}
@@ -1041,24 +1466,55 @@ function HomeView({
                     </button>
                   </div>
                 ))}
-                {filteredTracks.length === 0 && <p className="empty-search">No matching tracks</p>}
               </div>
             </Panel>
           </div>
         </div>
         <aside className="featured-player">
-          <div className="panel-heading"><h2>Player</h2><button className="subtle-icon" aria-label="More player options">♫</button></div>
-          <Cover initials="BE" color="cover-purple" large />
-          <div className="featured-track-title">Butterfly Effect</div>
-          <button className="featured-artist" onClick={() => onArtistClick('Travis Scott')}>Travis Scott</button>
-          <span className="album-year">Birds in the Trap Sing McKnight · 2020</span>
-          <div className="scrubber"><span>2:45</span><div><i /></div><span>1:02</span></div>
-          <div className="featured-controls">
-            <button aria-label="Shuffle">⤨</button><button aria-label="Previous">◀◀</button>
-            <button className="play-large" aria-label="Play">▶</button>
-            <button aria-label="Next">▶▶</button><button aria-label="Repeat">⤻</button>
+          <div className="panel-heading"><h2>In your library</h2><button className="subtle-icon" aria-label="Music library">♫</button></div>
+          <Cover initials={playerTrack.initials} color={playerTrack.color} large />
+          <div className="featured-track-title">{playerTrack.title}</div>
+          <button className="featured-artist" onClick={() => onArtistClick(playerTrack.artist)}>{playerTrack.artist}</button>
+          <span className="album-year">{playerTrack.album || 'Album not tagged'}</span>
+          <div className="scrubber">
+            <span>{formatDuration(currentSeconds)}</span>
+            <input
+              className="featured-playback-range"
+              aria-label="Featured playback position"
+              type="range"
+              min="0"
+              max={duration || 1}
+              step="0.1"
+              value={Math.min(currentSeconds, duration || 1)}
+              disabled={!isCurrentTrack || duration <= 0}
+              style={{ background: `linear-gradient(to right, #ececf0 0%, #ececf0 ${progress}%, #54545e ${progress}%, #54545e 100%)` }}
+              onChange={(event) => onSeek(Number(event.target.value))}
+            />
+            <span>{duration > 0 ? formatDuration(duration) : '--:--'}</span>
           </div>
-          <button className="lyrics-link">⌄ <span>Lyrics</span></button>
+          <div className="featured-lyric-row">
+            <span>
+              {!isCurrentTrack
+                ? 'Play a song to see lyrics'
+                : isLoadingLyrics
+                  ? 'Loading lyrics…'
+                  : activeLyric
+                    || (lyrics?.plain_lyrics ? lyrics.plain_lyrics.split('\n')[0] : '')
+                    || (lyrics?.source === 'none' ? 'No lyrics found' : 'Lyrics unavailable')}
+            </span>
+            <button type="button" onClick={onOpenLyrics} disabled={!currentSongId}>Lyrics</button>
+          </div>
+          <div className="featured-controls">
+            <button aria-label="Previous" onClick={onPrevious}>◀◀</button>
+            <button
+              className="play-large"
+              aria-label={isCurrentTrack && isPlaying ? 'Pause' : 'Play song'}
+              onClick={isCurrentTrack ? onTogglePlayback : () => onPlayTrack(playerTrack)}
+            >
+              {isCurrentTrack && isPlaying ? 'Ⅱ' : '▶'}
+            </button>
+            <button aria-label="Next" onClick={onNext}>▶▶</button>
+          </div>
         </aside>
       </section>
     </motion.div>
@@ -1068,12 +1524,14 @@ function HomeView({
 function GenresView({
   selectedGenre,
   tracks: genreTracks,
+  genres,
   onSelectGenre,
   onToggleFavorite,
   favoriteTitles,
 }: {
   selectedGenre: string | null
   tracks: Track[]
+  genres: GenreOption[]
   onSelectGenre: (genre: string | null) => void
   onToggleFavorite: (title: string) => void
   favoriteTitles: string[]
@@ -1098,22 +1556,30 @@ function GenresView({
       <div className="library-page-heading">
         <span className="eyebrow"><i /> Browse your music</span>
         <h1>Genres</h1>
-        <p>Choose a genre to browse its tracks.</p>
+        <p>Browse genres found in your music folder.</p>
       </div>
-      <div className="genre-browser-grid">
-        {genres.map((genre) => (
-          <button
-            className={`genre-browser-card ${genre.color}`}
-            key={genre.name}
-            onClick={() => onSelectGenre(genre.name)}
-          >
-            <span className="genre-card-icon">♫</span>
-            <strong>{genre.name}</strong>
-            <small>{allTracks.filter((track) => track.genre === genre.name).length} tracks</small>
-            <span className="genre-card-arrow">→</span>
-          </button>
-        ))}
-      </div>
+      {genres.length === 0 ? (
+        <div className="empty-library">
+          <span className="empty-library-icon">♫</span>
+          <h2>No tagged genres</h2>
+          <p>Genre details from your local songs will appear here when available.</p>
+        </div>
+      ) : (
+        <div className="genre-browser-grid">
+          {genres.map((genre) => (
+            <button
+              className={`genre-browser-card ${genre.color}`}
+              key={genre.name}
+              onClick={() => onSelectGenre(genre.name)}
+            >
+              <span className="genre-card-icon">♫</span>
+              <strong>{genre.name}</strong>
+              <small>{genre.count} {genre.count === 1 ? 'track' : 'tracks'}</small>
+              <span className="genre-card-arrow">→</span>
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   )
 }
@@ -1296,15 +1762,21 @@ function TrackCollection({
 function PlaylistView({
   playlist,
   tracks,
+  message,
+  onPlayTrack,
+  onPlayPlaylist,
   onAddTrack,
   onRemoveTrack,
   onSaveDetails,
 }: {
   playlist: Playlist
   tracks: Track[]
-  onAddTrack: (title: string) => void
-  onRemoveTrack: (title: string) => void
-  onSaveDetails: (name: string, description: string) => string | null
+  message: string
+  onPlayTrack: (song: LibrarySong) => void
+  onPlayPlaylist: () => void
+  onAddTrack: (track: Track) => void
+  onRemoveTrack: (track: Track) => void
+  onSaveDetails: (name: string, description: string) => Promise<string | null>
 }) {
   const [search, setSearch] = useState('')
   const [showSearchResults, setShowSearchResults] = useState(false)
@@ -1323,13 +1795,11 @@ function PlaylistView({
   const matchingTracks = tracks.filter((track) =>
     `${track.title} ${track.artist} ${track.genre}`.toLowerCase().includes(normalizedSearch),
   )
-  const playlistTracks = playlist.trackTitles
-    .map((title) => tracks.find((track) => track.title === title))
-    .filter((track): track is Track => track !== undefined)
+  const playlistTracks = playlist.songs.map(toTrack)
 
-  function submitDetails(event: FormEvent<HTMLFormElement>) {
+  async function submitDetails(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    const error = onSaveDetails(nameDraft, descriptionDraft)
+    const error = await onSaveDetails(nameDraft, descriptionDraft)
     if (error) {
       setDetailsError(error)
       return
@@ -1341,6 +1811,13 @@ function PlaylistView({
   return (
     <div className="library-page playlist-page">
       <div className="playlist-toolbar">
+        <button
+          className="playlist-toolbar-button"
+          onClick={onPlayPlaylist}
+          disabled={playlistTracks.length === 0}
+        >
+          <span>▶</span> Play
+        </button>
         <button
           className="playlist-toolbar-button"
           onClick={() => {
@@ -1366,6 +1843,7 @@ function PlaylistView({
         <span className="eyebrow"><i /> Playlist · {playlist.name}</span>
         <h1>Let&apos;s find something for your playlist</h1>
         {playlist.description && <p className="playlist-description">{playlist.description}</p>}
+        {message && <p className="feature-error" role="status">{message}</p>}
         <label className="playlist-search">
           <span>⌕</span>
           <input
@@ -1384,9 +1862,9 @@ function PlaylistView({
         {showSearchResults && (
           <div className="playlist-search-results" aria-live="polite">
             {matchingTracks.length > 0 ? matchingTracks.map((track) => {
-              const isAdded = playlist.trackTitles.includes(track.title)
+              const isAdded = playlist.songs.some((song) => song.id === track.id)
               return (
-                <div className="playlist-search-result" key={track.title}>
+                <div className="playlist-search-result" key={track.id}>
                   <Cover initials={track.initials} color={track.color} small />
                   <span className="library-track-details">
                     <strong>{track.title}</strong>
@@ -1395,7 +1873,7 @@ function PlaylistView({
                   <button
                     className="playlist-track-action"
                     disabled={isAdded}
-                    onClick={() => onAddTrack(track.title)}
+                    onClick={() => onAddTrack(track)}
                   >
                     {isAdded ? 'Added' : 'Add'}
                   </button>
@@ -1411,18 +1889,18 @@ function PlaylistView({
             <h2>In this playlist <span>{playlistTracks.length} songs</span></h2>
             <div className="library-track-list">
               {playlistTracks.map((track, index) => (
-                <div className="library-track-row" key={track.title}>
+                <div className="library-track-row" key={track.id}>
                   <span className="rank">{String(index + 1).padStart(2, '0')}</span>
                   <Cover initials={track.initials} color={track.color} small />
-                  <span className="library-track-details">
+                  <button className="library-track-details local-song-play" onClick={() => onPlayTrack(track)}>
                     <strong>{track.title}</strong>
                     <small>{track.artist} · {track.genre}</small>
-                  </span>
+                  </button>
                   <small className="track-duration">{track.length}</small>
                   <button
                     className="playlist-track-remove"
                     aria-label={`Remove ${track.title} from playlist`}
-                    onClick={() => onRemoveTrack(track.title)}
+                    onClick={() => onRemoveTrack(track)}
                   >
                     ×
                   </button>
@@ -1481,6 +1959,7 @@ function AIPlaylistView({
   prompt,
   songs,
   error,
+  savedPlaylistName,
   searchMethod,
   isGenerating,
   onPromptChange,
@@ -1491,6 +1970,7 @@ function AIPlaylistView({
   prompt: string
   songs: RecommendedSong[]
   error: string
+  savedPlaylistName: string
   searchMethod: string
   isGenerating: boolean
   onPromptChange: (prompt: string) => void
@@ -1521,6 +2001,9 @@ function AIPlaylistView({
           </button>
         </form>
         {error && <p className="feature-error" role="status">{error}</p>}
+        {savedPlaylistName && (
+          <p className="feature-method" role="status">Saved as “{savedPlaylistName}” in your playlists.</p>
+        )}
         {songs.length > 0 && (
           <div className="feature-results">
             <div className="feature-results-heading">
@@ -1818,24 +2301,46 @@ function LyricsDialog({
 
 function CollectionView({
   artistName,
-  isFolder,
-  onArtistClick,
+  tracks,
+  onPlayTrack,
+  favoriteTitles,
+  onToggleFavorite,
 }: {
   artistName: string
-  isFolder: boolean
-  onArtistClick: (artist: string) => void
+  tracks: Track[]
+  onPlayTrack: (song: LibrarySong) => void
+  favoriteTitles: string[]
+  onToggleFavorite: (title: string) => void
 }) {
+  const albumGroups = new Map<string, Track[]>()
+  for (const track of tracks) {
+    const album = track.album && track.album !== 'Unknown Album' ? track.album : 'Unsorted'
+    const songs = albumGroups.get(album) ?? []
+    songs.push(track)
+    albumGroups.set(album, songs)
+  }
+  const albums = [...albumGroups.entries()]
+  const genres = getGenreOptions(tracks)
+
   return (
-    <motion.div className="dashboard collection-dashboard" key={`${artistName}-${isFolder}`} initial={{ opacity: 0, y: 7 }} animate={{ opacity: 1, y: 0 }}>
+    <motion.div className="dashboard collection-dashboard" key={artistName} initial={{ opacity: 0, y: 7 }} animate={{ opacity: 1, y: 0 }}>
       <section className="collection-hero">
         <div className="collection-copy">
-          <span className="eyebrow"><i /> {isFolder ? 'Your music collection' : 'Trending new hits'}</span>
-          <h1>{isFolder ? 'Your Library' : 'In For The Kill'}</h1>
-          <button className="collection-artist" onClick={() => onArtistClick(isFolder ? 'Hannah Wants' : artistName)}>
-            {isFolder ? 'Local folder · 128 tracks' : artistName}
-          </button>
-          <div className="collection-meta"><span>▶ &nbsp;171.1M plays</span></div>
-          <div className="collection-actions"><button className="play-inline" aria-label="Play collection">▶</button><button aria-label="Favorite collection">♡</button></div>
+          <span className="eyebrow"><i /> Artist in your library</span>
+          <h1>{artistName || 'Your artists'}</h1>
+          <span className="collection-artist">{tracks.length} {tracks.length === 1 ? 'song' : 'songs'}</span>
+          <div className="collection-meta"><span>Local music</span></div>
+          <div className="collection-actions">
+            <button className="play-inline" aria-label={`Play ${artistName}`} disabled={!tracks[0]} onClick={() => tracks[0] && onPlayTrack(tracks[0])}>▶</button>
+            {tracks[0] && (
+              <button
+                aria-label={favoriteTitles.includes(tracks[0].title) ? 'Remove first song from favorites' : 'Favorite first song'}
+                onClick={() => onToggleFavorite(tracks[0].title)}
+              >
+                {favoriteTitles.includes(tracks[0].title) ? '♥' : '♡'}
+              </button>
+            )}
+          </div>
         </div>
         <div className="collection-portrait" aria-hidden="true">
           <div className="collection-light" />
@@ -1845,70 +2350,61 @@ function CollectionView({
       </section>
 
       <section className="collection-grid">
-        <Panel title="Trending Charts" action="See all" className="trending-panel">
+        <Panel title="Albums" action="In your library" className="trending-panel">
           <div className="release-strip">
-            {[
-              ['Beginnings', 'Don Wesch', 'BW', 'cover-sand'],
-              ['Rob Dylan', 'The Times', 'RD', 'cover-rose'],
-              ['Sailor Dance', 'Sailor Dance', 'SD', 'cover-blue'],
-              ['Starboy', 'The Weeknd', 'SB', 'cover-orange'],
-              ['Spectrum', 'Wolfchild', 'SP', 'cover-teal'],
-              ['Tiger Blossom', 'DJ 77', 'TB', 'cover-violet'],
-              ['The Goat', 'Polo G', 'G', 'cover-red'],
-            ].map(([title, artist, initials, color]) => (
-              <button className="release-card" key={title} onClick={() => onArtistClick(artist)}>
-                <Cover initials={initials} color={color} />
-                <strong>{title}</strong><small>{artist}</small>
+            {albums.length > 0 ? albums.map(([album, songs]) => (
+              <button className="release-card" key={album} onClick={() => onPlayTrack(songs[0])}>
+                <Cover initials={songs[0].initials} color={songs[0].color} />
+                <strong>{album}</strong><small>{songs.length} {songs.length === 1 ? 'song' : 'songs'}</small>
               </button>
-            ))}
+            )) : <p className="empty-search">No songs for this artist yet.</p>}
           </div>
         </Panel>
-        <Panel title="New releases" action="See all" className="new-releases-panel">
+        <Panel title="Songs" action={`${tracks.length} total`} className="new-releases-panel">
           <div className="release-list">
-            {releases.map((release, index) => (
-              <button className="release-row" key={release.title} onClick={() => onArtistClick(release.artist)}>
-                <Cover initials={release.initials} color={release.color} small />
-                <span className="release-info"><strong>{release.title}</strong><small>{release.artist}</small></span>
-                <small className="release-plays">{(3.2 - index * 0.31).toFixed(2)}M</small>
-                <span className="release-heart">♡</span>
+            {tracks.slice(0, 6).map((track) => (
+              <button className="release-row" key={track.id} onClick={() => onPlayTrack(track)}>
+                <Cover initials={track.initials} color={track.color} small />
+                <span className="release-info"><strong>{track.title}</strong><small>{track.album}</small></span>
+                <small className="release-plays">{track.length}</small>
+                <span className="release-heart">{favoriteTitles.includes(track.title) ? '♥' : '♫'}</span>
               </button>
             ))}
+            {tracks.length === 0 && <p className="empty-search">No matching songs in your library.</p>}
           </div>
         </Panel>
-        <Panel title="Top Charts" action="See all" className="top-charts-panel">
+        <Panel title="Genres" action={`${genres.length} tagged`} className="top-charts-panel">
           <div className="ranked-albums">
-            {[
-              ['Starboy', 'The Weeknd', 'SB', 'cover-orange', '1'],
-              ['The Goat', 'Polo G', 'G', 'cover-rose', '2'],
-              ['Privacy', 'Cardi B', 'P', 'cover-blue', '3'],
-            ].map(([title, artist, initials, color, rank]) => (
-              <button className="ranked-album" key={title} onClick={() => onArtistClick(artist)}>
-                <strong className="big-rank">{rank}<sup>↗</sup></strong>
-                <Cover initials={initials} color={color} />
-                <span><b>{title}</b><small>{artist}</small><i>★★★★★</i></span>
-              </button>
-            ))}
-          </div>
-        </Panel>
-        <Panel title="Trending Charts" action="See all" className="track-chart-panel">
-          <div className="collection-track-list">
-            {[
-              ['Spectrum', 'Wolfchild', 'House', '02:45', 'SP', 'cover-teal'],
-              ['Bicon', 'Enrico', 'Pop', '02:15', 'B', 'cover-blue'],
-              ['Folk', 'Royal Gums', 'Indie', '03:05', 'F', 'cover-sand'],
-              ['Hajime', 'Miyagi', 'Pop', '02:50', 'H', 'cover-violet'],
-              ['The Smiths', 'The Queen Is Dead', 'Rock', '02:40', 'S', 'cover-rose'],
-            ].map(([title, artist, genre, duration, initials, color], index) => (
-              <div className="collection-track-row" key={title}>
-                <span className="rank">{String(index + 1).padStart(2, '0')}</span>
-                <Cover initials={initials} color={color} small />
-                <span className="collection-track-info"><strong>{title}</strong><small>{artist}</small></span>
-                <small className="track-genre">{genre}</small>
-                <small className="track-duration">{duration}</small>
-                <button className="row-play" aria-label={`Play ${title}`}>▶</button>
-                <button className="row-more" aria-label={`More about ${title}`}>♡</button>
+            {genres.map((genre, index) => (
+              <div className="ranked-album" key={genre.name}>
+                <strong className="big-rank">{String(index + 1).padStart(2, '0')}</strong>
+                <span className={`genre-card-icon ${genre.color}`}>♫</span>
+                <span><b>{genre.name}</b><small>{genre.count} {genre.count === 1 ? 'track' : 'tracks'}</small></span>
               </div>
             ))}
+            {genres.length === 0 && <p className="empty-search">No genre tags found.</p>}
+          </div>
+        </Panel>
+        <Panel title="All songs" action={`${tracks.length} total`} className="track-chart-panel">
+          <div className="collection-track-list">
+            {tracks.map((track, index) => (
+              <div className="collection-track-row" key={track.id}>
+                <span className="rank">{String(index + 1).padStart(2, '0')}</span>
+                <Cover initials={track.initials} color={track.color} small />
+                <span className="collection-track-info"><strong>{track.title}</strong><small>{track.artist}</small></span>
+                <small className="track-genre">{track.genre}</small>
+                <small className="track-duration">{track.length}</small>
+                <button className="row-play" aria-label={`Play ${track.title}`} onClick={() => onPlayTrack(track)}>▶</button>
+                <button
+                  className={`row-more ${favoriteTitles.includes(track.title) ? 'is-favorite' : ''}`}
+                  aria-label={favoriteTitles.includes(track.title) ? `Remove ${track.title} from favorites` : `Add ${track.title} to favorites`}
+                  onClick={() => onToggleFavorite(track.title)}
+                >
+                  {favoriteTitles.includes(track.title) ? '♥' : '♡'}
+                </button>
+              </div>
+            ))}
+            {tracks.length === 0 && <p className="empty-search">No matching songs in your library.</p>}
           </div>
         </Panel>
       </section>
@@ -1924,11 +2420,17 @@ function PlayerBar({
   onRunTest,
   currentSong,
   isPlaying,
+  shuffle,
+  repeatMode,
   playbackSeconds,
   playbackDuration,
+  volume,
   onTogglePlayback,
   onPrevious,
   onNext,
+  onToggleShuffle,
+  onCycleRepeat,
+  onVolumeChange,
   onOpenQueue,
   onOpenLyrics,
   onSeek,
@@ -1940,11 +2442,17 @@ function PlayerBar({
   onRunTest: () => void
   currentSong: QueueSong | null
   isPlaying: boolean
+  shuffle: boolean
+  repeatMode: RepeatMode
   playbackSeconds: number
   playbackDuration: number
+  volume: number
   onTogglePlayback: () => void
   onPrevious: () => void
   onNext: () => void
+  onToggleShuffle: () => void
+  onCycleRepeat: () => void
+  onVolumeChange: (volume: number) => void
   onOpenQueue: () => void
   onOpenLyrics: () => void
   onSeek: (seconds: number) => void
@@ -1958,9 +2466,31 @@ function PlayerBar({
       </div>
       <div className="playback-center">
         <div className="playback-buttons">
+          <button
+            className={`playback-mode${shuffle ? ' is-on' : ''}`}
+            aria-label={shuffle ? 'Disable shuffle' : 'Enable shuffle'}
+            aria-pressed={shuffle}
+            onClick={onToggleShuffle}
+          >
+            <ShuffleIcon />
+          </button>
           <button aria-label="Previous" onClick={onPrevious} disabled={!currentSong}>◀◀</button>
           <button className="bottom-play" aria-label={isPlaying ? 'Pause' : 'Play'} onClick={onTogglePlayback} disabled={!currentSong}>{isPlaying ? 'Ⅱ' : '▶'}</button>
           <button aria-label="Next" onClick={onNext} disabled={!currentSong}>▶▶</button>
+          <button
+            className={`playback-mode${repeatMode !== 'off' ? ' is-on' : ''}`}
+            aria-label={
+              repeatMode === 'off'
+                ? 'Enable repeat'
+                : repeatMode === 'all'
+                  ? 'Repeat one song'
+                  : 'Disable repeat'
+            }
+            aria-pressed={repeatMode !== 'off'}
+            onClick={onCycleRepeat}
+          >
+            <RepeatIcon one={repeatMode === 'one'} />
+          </button>
         </div>
         <div className="bottom-timeline">
           <small>{formatDuration(playbackSeconds)}</small>
@@ -1976,11 +2506,11 @@ function PlayerBar({
             style={{ background: `linear-gradient(to right, #ececf0 0%, #ececf0 ${progress}%, #54545e ${progress}%, #54545e 100%)` }}
             onChange={(event) => onSeek(Number(event.target.value))}
           />
-          <small>{formatDuration(playbackDuration)}</small>
+          <small>{playbackDuration > 0 ? formatDuration(playbackDuration) : '--:--'}</small>
         </div>
       </div>
       <div className="player-tools">
-        {historyMessage && <span className="audio-error" title={historyMessage}>History error</span>}
+        {historyMessage && <span className="audio-error" title={historyMessage}>{historyMessage}</span>}
         {error && <span className="audio-error" title={error}>Audio error</span>}
         <button
           className={`audio-test-button ${audioProofStatus}`}
@@ -1993,35 +2523,88 @@ function PlayerBar({
         </button>
         <button aria-label="Lyrics" onClick={onOpenLyrics} disabled={!currentSong}>▤</button>
         <button aria-label="Queue" onClick={onOpenQueue}>☷</button><span className="volume-icon">◖</span>
-        <div className="volume-line"><i /></div>
+        <input
+          className="volume-line"
+          type="range"
+          aria-label="Volume"
+          min="0"
+          max="1"
+          step="0.01"
+          value={volume}
+          style={{
+            background: `linear-gradient(to right, #dedee2 0%, #dedee2 ${volume * 100}%, #50505a ${volume * 100}%, #50505a 100%)`,
+          }}
+          onChange={(event) => onVolumeChange(Number(event.currentTarget.value))}
+        />
       </div>
     </footer>
   )
 }
 
 function toTrack(song: LibrarySong): Track {
-  const colors = ['cover-blue', 'cover-rose', 'cover-teal', 'cover-orange', 'cover-sand', 'cover-violet']
   const initials = song.title
     .split(/\s+/)
     .slice(0, 2)
     .map((word) => word[0])
     .join('')
     .toUpperCase() || '♪'
-  const colorIndex = song.title.charCodeAt(0) % colors.length
+  const colorIndex = song.title.charCodeAt(0) % coverColors.length
   return {
-    title: song.title,
-    artist: song.artist,
+    ...song,
     length: formatDuration(song.duration_seconds),
     initials,
-    color: colors[colorIndex],
+    color: coverColors[colorIndex],
     genre: song.genre || 'Unknown',
   }
 }
 
+function getGenreOptions(tracks: Track[]): GenreOption[] {
+  const counts = new Map<string, number>()
+  for (const track of tracks) {
+    if (track.genre === 'Unknown') continue
+    counts.set(track.genre, (counts.get(track.genre) ?? 0) + 1)
+  }
+
+  return [...counts.entries()]
+    .sort((first, second) => second[1] - first[1] || first[0].localeCompare(second[0]))
+    .map(([name, count], index) => ({
+      name,
+      count,
+      color: genreColors[index % genreColors.length],
+    }))
+}
+
 function formatDuration(seconds: number): string {
+  if (!Number.isFinite(seconds)) return '--:--'
   const rounded = Math.max(0, Math.round(seconds))
   const minutes = Math.floor(rounded / 60)
   return `${minutes}:${String(rounded % 60).padStart(2, '0')}`
+}
+
+function getAudioPlaybackError(error: MediaError | null): string {
+  switch (error?.code) {
+    case 1:
+      return 'Playback was interrupted.'
+    case 2:
+      return 'The audio file could not be reached. It may have been moved or removed.'
+    case 3:
+      return 'The audio file could not be decoded; it may be damaged or use an unsupported codec.'
+    case 4:
+      return 'This audio format is not supported by the player.'
+    default:
+      return 'Playback failed. Check this audio file.'
+  }
+}
+
+function getAudioPlaybackStartError(error: unknown, audio: HTMLAudioElement | null): string {
+  if (audio?.error) return getAudioPlaybackError(audio.error)
+  if (error instanceof DOMException) {
+    if (error.name === 'NotSupportedError') return 'This audio format is not supported by the player.'
+    if (error.name === 'NotAllowedError') return 'Playback was blocked. Press Play to try again.'
+    if (error.name === 'AbortError') return 'Playback was interrupted before the song could start.'
+  }
+  if (error instanceof Error) return `Playback could not start: ${error.message}`
+  return 'Playback could not start. Check that the file still exists and is supported.'
 }
 
 function parseLyrics(content: string): LyricLine[] {
@@ -2150,6 +2733,35 @@ function Cover({
   large?: boolean
 }) {
   return <span className={`cover ${color} ${small ? 'cover-small' : ''} ${large ? 'cover-large' : ''}`} aria-hidden="true"><b>{initials}</b><i /></span>
+}
+
+function ShuffleIcon() {
+  return (
+    <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+      <path
+        fill="currentColor"
+        d="M13.151.922a.75.75 0 1 0-1.06 1.06L13.109 3H11.16a5 5 0 0 0-4.502 2.5 3 3 0 0 1 .259.547 6.5 6.5 0 0 1 5.059-2.547h1.95l-1.018 1.018a.75.75 0 0 0 1.06 1.06L15.98 3.89a.75.75 0 0 0 0-1.06zM2.5 3h1.627a5 5 0 0 1 3.236 1.2.75.75 0 0 0 .954-1.158A6.5 6.5 0 0 0 4.127 1.5H2.5a.75.75 0 0 0 0 1.5m10.609 10H11.16a5 5 0 0 1-4.502-2.5 3 3 0 0 0 .259-.547 6.5 6.5 0 0 0 5.059 2.547h1.95l-1.018-1.018a.75.75 0 1 1 1.06-1.06l2.829 2.828a.75.75 0 0 1 0 1.06L13.151 15.078a.75.75 0 1 1-1.06-1.06L13.109 13zM2.5 13h1.627a5 5 0 0 0 3.236-1.2.75.75 0 1 1 .954 1.158A6.5 6.5 0 0 1 4.127 14.5H2.5a.75.75 0 0 1 0-1.5"
+      />
+    </svg>
+  )
+}
+
+function RepeatIcon({ one }: { one: boolean }) {
+  return (
+    <span className="repeat-icon">
+      <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
+        <path
+          fill="none"
+          stroke="currentColor"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          strokeWidth="1.8"
+          d="M17 2l4 4-4 4M3 12V8a4 4 0 0 1 4-4h14M7 22l-4-4 4-4M21 12v4a4 4 0 0 1-4 4H3"
+        />
+      </svg>
+      {one && <span className="repeat-one">1</span>}
+    </span>
+  )
 }
 
 export default App

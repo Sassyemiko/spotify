@@ -10,6 +10,8 @@ from database import LibraryDatabase
 
 def test_blend_profile_averages_local_library_embeddings(tmp_path, monkeypatch):
     database = LibraryDatabase(tmp_path / "library.sqlite3")
+    (tmp_path / "jazz.mp3").write_bytes(b"jazz audio")
+    (tmp_path / "rock.mp3").write_bytes(b"rock audio")
     database.upsert_songs([
         {
             "path": str(tmp_path / "jazz.mp3"),

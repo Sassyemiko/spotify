@@ -17,6 +17,7 @@ class LibraryDatabase:
     def connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(self.db_path)
         connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys = ON")
         return connection
 
     def initialize(self) -> None:
@@ -75,6 +76,30 @@ class LibraryDatabase:
                 )
                 """
             )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS playlists (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+                    description TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                )
+                """
+            )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS playlist_songs (
+                    playlist_id INTEGER NOT NULL,
+                    song_id INTEGER NOT NULL,
+                    position INTEGER NOT NULL,
+                    PRIMARY KEY (playlist_id, song_id),
+                    UNIQUE (playlist_id, position),
+                    FOREIGN KEY(playlist_id) REFERENCES playlists(id) ON DELETE CASCADE,
+                    FOREIGN KEY(song_id) REFERENCES songs(id) ON DELETE CASCADE
+                )
+                """
+            )
 
     def upsert_songs(self, songs: Iterable[dict]) -> int:
         with self.connect() as connection:
@@ -111,6 +136,128 @@ class LibraryDatabase:
                 count += 1
         return count
 
+    def remove_duplicate_songs(self) -> int:
+        with self.connect() as connection:
+            rows = connection.execute(
+                "SELECT id, path, title, artist FROM songs ORDER BY id"
+            ).fetchall()
+            canonical_by_tags: dict[tuple[str, str], tuple[int, bool]] = {}
+            removed = 0
+
+            for row in rows:
+                title = " ".join((row["title"] or "").split()).casefold()
+                artist = " ".join((row["artist"] or "").split()).casefold()
+                if not title or not artist:
+                    continue
+
+                key = (title, artist)
+                available = Path(row["path"]).is_file()
+                canonical = canonical_by_tags.get(key)
+                if canonical is None:
+                    canonical_by_tags[key] = (row["id"], available)
+                    continue
+
+                canonical_id, canonical_available = canonical
+                if available and not canonical_available:
+                    self._merge_duplicate_song(connection, row["id"], canonical_id)
+                    canonical_by_tags[key] = (row["id"], True)
+                else:
+                    self._merge_duplicate_song(connection, canonical_id, row["id"])
+                removed += 1
+
+            return removed
+
+    def _merge_duplicate_song(
+        self,
+        connection: sqlite3.Connection,
+        canonical_id: int,
+        duplicate_id: int,
+    ) -> None:
+        duplicate_playlists = connection.execute(
+            """
+            SELECT playlist_id FROM playlist_songs
+            WHERE song_id = ?
+            ORDER BY position
+            """,
+            (duplicate_id,),
+        ).fetchall()
+        for row in duplicate_playlists:
+            playlist_id = row["playlist_id"]
+            already_in_playlist = connection.execute(
+                """
+                SELECT 1 FROM playlist_songs
+                WHERE playlist_id = ? AND song_id = ?
+                """,
+                (playlist_id, canonical_id),
+            ).fetchone()
+            if already_in_playlist:
+                continue
+            position = connection.execute(
+                """
+                SELECT COALESCE(MAX(position), -1) + 1
+                FROM playlist_songs
+                WHERE playlist_id = ?
+                """,
+                (playlist_id,),
+            ).fetchone()[0]
+            connection.execute(
+                """
+                INSERT INTO playlist_songs (playlist_id, song_id, position)
+                VALUES (?, ?, ?)
+                """,
+                (playlist_id, canonical_id, position),
+            )
+
+        connection.execute(
+            "UPDATE play_history SET song_id = ? WHERE song_id = ?",
+            (canonical_id, duplicate_id),
+        )
+
+        canonical_lyrics = connection.execute(
+            "SELECT 1 FROM lyrics_cache WHERE song_id = ?", (canonical_id,)
+        ).fetchone()
+        if canonical_lyrics:
+            connection.execute("DELETE FROM lyrics_cache WHERE song_id = ?", (duplicate_id,))
+        else:
+            connection.execute(
+                "UPDATE lyrics_cache SET song_id = ? WHERE song_id = ?",
+                (canonical_id, duplicate_id),
+            )
+
+        duplicate_embeddings = connection.execute(
+            """
+            SELECT model_name FROM song_embeddings
+            WHERE song_id = ?
+            """,
+            (duplicate_id,),
+        ).fetchall()
+        for row in duplicate_embeddings:
+            canonical_embedding = connection.execute(
+                """
+                SELECT 1 FROM song_embeddings
+                WHERE song_id = ? AND model_name = ?
+                """,
+                (canonical_id, row["model_name"]),
+            ).fetchone()
+            if canonical_embedding:
+                connection.execute(
+                    """
+                    DELETE FROM song_embeddings
+                    WHERE song_id = ? AND model_name = ?
+                    """,
+                    (duplicate_id, row["model_name"]),
+                )
+            else:
+                connection.execute(
+                    """
+                    UPDATE song_embeddings SET song_id = ?
+                    WHERE song_id = ? AND model_name = ?
+                    """,
+                    (canonical_id, duplicate_id, row["model_name"]),
+                )
+
+        connection.execute("DELETE FROM songs WHERE id = ?", (duplicate_id,))
+
     def list_songs(self) -> list[dict]:
         with self.connect() as connection:
             rows = connection.execute(
@@ -122,6 +269,12 @@ class LibraryDatabase:
                 """
             ).fetchall()
             return [dict(row) for row in rows]
+
+    def list_available_songs(self) -> list[dict]:
+        return [
+            song for song in self.list_songs()
+            if Path(song["path"]).is_file()
+        ]
 
     def get_song(self, song_id: int) -> dict | None:
         with self.connect() as connection:
@@ -135,6 +288,128 @@ class LibraryDatabase:
                 (song_id,),
             ).fetchone()
             return dict(row) if row else None
+
+    def list_playlists(self) -> list[dict]:
+        with self.connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT p.id AS playlist_id, p.name, p.description,
+                       ps.position, s.id, s.path, s.title, s.artist, s.album,
+                       s.genre, s.duration_seconds
+                FROM playlists p
+                LEFT JOIN playlist_songs ps ON ps.playlist_id = p.id
+                LEFT JOIN songs s ON s.id = ps.song_id
+                ORDER BY p.name COLLATE NOCASE, ps.position
+                """
+            ).fetchall()
+
+        playlists: dict[int, dict] = {}
+        for row in rows:
+            playlist_id = row["playlist_id"]
+            playlist = playlists.setdefault(
+                playlist_id,
+                {
+                    "id": playlist_id,
+                    "name": row["name"],
+                    "description": row["description"],
+                    "songs": [],
+                },
+            )
+            if row["id"] is not None:
+                playlist["songs"].append({
+                    "id": row["id"],
+                    "path": row["path"],
+                    "title": row["title"],
+                    "artist": row["artist"],
+                    "album": row["album"],
+                    "genre": row["genre"],
+                    "duration_seconds": row["duration_seconds"],
+                })
+        return list(playlists.values())
+
+    def get_playlist(self, playlist_id: int) -> dict | None:
+        return next(
+            (playlist for playlist in self.list_playlists() if playlist["id"] == playlist_id),
+            None,
+        )
+
+    def create_playlist(self, name: str, description: str = "") -> int:
+        with self.connect() as connection:
+            cursor = connection.execute(
+                "INSERT INTO playlists (name, description) VALUES (?, ?)",
+                (name.strip(), description.strip()),
+            )
+            return int(cursor.lastrowid)
+
+    def update_playlist(self, playlist_id: int, name: str, description: str) -> bool:
+        with self.connect() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE playlists
+                SET name = ?, description = ?, updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+                """,
+                (name.strip(), description.strip(), playlist_id),
+            )
+            return cursor.rowcount > 0
+
+    def delete_playlist(self, playlist_id: int) -> bool:
+        with self.connect() as connection:
+            cursor = connection.execute("DELETE FROM playlists WHERE id = ?", (playlist_id,))
+            return cursor.rowcount > 0
+
+    def add_song_to_playlist(self, playlist_id: int, song_id: int) -> bool:
+        with self.connect() as connection:
+            if not connection.execute(
+                "SELECT 1 FROM playlists WHERE id = ?", (playlist_id,)
+            ).fetchone():
+                raise LookupError("Playlist not found")
+            if not connection.execute(
+                "SELECT 1 FROM songs WHERE id = ?", (song_id,)
+            ).fetchone():
+                raise LookupError("Song not found")
+
+            existing = connection.execute(
+                """
+                SELECT 1 FROM playlist_songs
+                WHERE playlist_id = ? AND song_id = ?
+                """,
+                (playlist_id, song_id),
+            ).fetchone()
+            if existing:
+                return False
+
+            position = connection.execute(
+                """
+                SELECT COALESCE(MAX(position), -1) + 1
+                FROM playlist_songs
+                WHERE playlist_id = ?
+                """,
+                (playlist_id,),
+            ).fetchone()[0]
+            connection.execute(
+                """
+                INSERT INTO playlist_songs (playlist_id, song_id, position)
+                VALUES (?, ?, ?)
+                """,
+                (playlist_id, song_id, position),
+            )
+            return True
+
+    def remove_song_from_playlist(self, playlist_id: int, song_id: int) -> bool:
+        with self.connect() as connection:
+            if not connection.execute(
+                "SELECT 1 FROM playlists WHERE id = ?", (playlist_id,)
+            ).fetchone():
+                raise LookupError("Playlist not found")
+            cursor = connection.execute(
+                """
+                DELETE FROM playlist_songs
+                WHERE playlist_id = ? AND song_id = ?
+                """,
+                (playlist_id, song_id),
+            )
+            return cursor.rowcount > 0
 
     def get_lyrics(self, song_id: int) -> dict | None:
         with self.connect() as connection:

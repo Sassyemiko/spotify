@@ -11,8 +11,10 @@ from database import LibraryDatabase
 
 
 def add_song(database, root, filename, title, genre):
+    song_path = root / filename
+    song_path.write_bytes(b"test audio data")
     database.upsert_songs([{
-        "path": str(root / filename),
+        "path": str(song_path),
         "title": title,
         "artist": "Test Artist",
         "album": "Test Album",

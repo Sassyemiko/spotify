@@ -91,3 +91,49 @@ def test_play_duration_only_increases(tmp_path: Path):
     assert database.update_play_duration(play_id, 60)
     assert database.update_play_duration(play_id, 20)
     assert database.get_wrapped(year)["total_minutes"] == 1.0
+
+
+def test_duplicate_song_merge_preserves_library_history_and_playlists(tmp_path: Path):
+    database = LibraryDatabase(tmp_path / "library.sqlite3")
+    available_copy = tmp_path / "copy.mp3"
+    available_copy.write_bytes(b"available audio")
+    database.upsert_songs([
+        {
+            "path": str(tmp_path / "original.mp3"),
+            "title": "Song title",
+            "artist": "Artist name",
+            "album": "Original album",
+            "genre": "Rock",
+            "duration_seconds": 180.0,
+            "modified_at": 123.0,
+            "file_size": 5000,
+        },
+        {
+            "path": str(available_copy),
+            "title": "  song   title ",
+            "artist": " artist NAME ",
+            "album": "Different album",
+            "genre": "Rock",
+            "duration_seconds": 180.0,
+            "modified_at": 124.0,
+            "file_size": 5100,
+        },
+    ])
+    songs = {song["path"]: song for song in database.list_songs()}
+    duplicate_id = songs[str(tmp_path / "original.mp3")]["id"]
+    canonical_id = songs[str(available_copy)]["id"]
+    playlist_id = database.create_playlist("Favorites")
+    database.add_song_to_playlist(playlist_id, canonical_id)
+    database.add_song_to_playlist(playlist_id, duplicate_id)
+    database.record_play(duplicate_id, "2025-01-01 10:00:00")
+    database.cache_lyrics(duplicate_id, "[00:01.00]Lyrics", None, "local-lrc")
+
+    assert database.remove_duplicate_songs() == 1
+    assert [song["id"] for song in database.list_songs()] == [canonical_id]
+    assert database.get_song(canonical_id)["path"] == str(available_copy)
+    assert [song["id"] for song in database.list_available_songs()] == [canonical_id]
+    playlist = database.get_playlist(playlist_id)
+    assert [song["id"] for song in playlist["songs"]] == [canonical_id]
+    assert database.get_wrapped(2025)["top_songs"][0]["plays"] == 1
+    assert database.get_lyrics(canonical_id)["synced_lyrics"] == "[00:01.00]Lyrics"
+    assert database.get_song(duplicate_id) is None
