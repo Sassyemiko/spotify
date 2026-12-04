@@ -7,12 +7,29 @@ const TEST_DURATION_SECONDS = 6
 
 function App() {
   const { audioProofStatus, elapsedSeconds, error, setAudioProof } = usePlayerStore()
+  const {
+    queue,
+    currentIndex,
+    isPlaying,
+    setQueue,
+    addToQueue,
+    clearQueue,
+    playAt,
+    next,
+    previous,
+    setIsPlaying,
+  } = usePlayerStore()
   const [isStarting, setIsStarting] = useState(false)
   const [songs, setSongs] = useState<LibrarySong[]>([])
   const [libraryMessage, setLibraryMessage] = useState('No library folder scanned yet.')
   const [isScanning, setIsScanning] = useState(false)
   const proofRef = useRef<CrossfadeProof | null>(null)
   const timerRef = useRef<number | null>(null)
+  const audioRef = useRef<HTMLAudioElement | null>(null)
+  const [playbackSeconds, setPlaybackSeconds] = useState(0)
+  const [playbackDuration, setPlaybackDuration] = useState(0)
+  const [lyrics, setLyrics] = useState<LyricsResult | null>(null)
+  const [isLoadingLyrics, setIsLoadingLyrics] = useState(false)
 
   useEffect(() => {
     void loadSongs()
@@ -33,6 +50,55 @@ function App() {
       setLibraryMessage('Library backend is not running.')
     }
   }
+
+    const currentSong = currentIndex >= 0 ? queue[currentIndex] : null
+
+    async function playQueueFrom(index: number) {
+      playAt(index)
+    }
+
+    async function togglePlayback() {
+      const audio = audioRef.current
+      if (!audio) return
+      if (audio.paused) {
+        await audio.play()
+      } else {
+        audio.pause()
+      }
+    }
+
+    useEffect(() => {
+      const audio = audioRef.current
+      if (!audio || !currentSong) return
+      setPlaybackSeconds(0)
+      setPlaybackDuration(currentSong.duration_seconds)
+      void audio.play().catch(() => setIsPlaying(false))
+    }, [currentIndex, currentSong?.id])
+
+    useEffect(() => {
+      if (!currentSong) {
+        setLyrics(null)
+        return
+      }
+
+      setLyrics(null)
+      setIsLoadingLyrics(true)
+      void fetch(`http://127.0.0.1:8000/lyrics/${currentSong.id}`)
+        .then(async (response) => {
+          if (!response.ok) throw new Error('Lyrics unavailable')
+          return (await response.json()) as LyricsResult
+        })
+        .then(setLyrics)
+        .catch(() => setLyrics(null))
+        .finally(() => setIsLoadingLyrics(false))
+    }, [currentSong?.id])
+
+  const lyricLines = parseLyrics(lyrics?.synced_lyrics || '')
+  const activeLyricIndex = lyricLines.reduce(
+    (activeIndex, line, index) =>
+      line.time <= playbackSeconds ? index : activeIndex,
+    -1,
+  )
 
   async function chooseAndScanFolder() {
     if (!window.electronAPI) {
@@ -245,23 +311,157 @@ function App() {
               {songs.slice(0, 20).map((song) => (
                 <div
                   key={song.id}
-                  className="grid grid-cols-[1fr_auto] items-center gap-4 rounded-xl bg-black/20 px-4 py-3"
+                  className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-4 rounded-xl bg-black/20 px-4 py-3"
                 >
-                  <div className="min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQueue([song])
+                      void playQueueFrom(0)
+                    }}
+                    className="min-w-0 text-left"
+                  >
                     <p className="truncate text-sm font-medium">{song.title}</p>
                     <p className="truncate text-xs text-zinc-500">{song.artist} · {song.album}</p>
+                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => addToQueue(song)}
+                      className="rounded-lg border border-white/10 px-2.5 py-1.5 text-xs text-zinc-400 hover:text-white"
+                    >
+                      Add
+                    </button>
+                    <span className="text-xs tabular-nums text-zinc-500">
+                      {formatDuration(song.duration_seconds)}
+                    </span>
                   </div>
-                  <span className="text-xs tabular-nums text-zinc-500">
-                    {formatDuration(song.duration_seconds)}
-                  </span>
                 </div>
               ))}
             </div>
           )}
         </section>
 
+        <section className="mb-10 rounded-3xl border border-white/10 bg-white/[0.035] p-6 sm:p-8">
+          <audio
+            ref={audioRef}
+            src={currentSong ? `http://127.0.0.1:8000/audio/${currentSong.id}` : undefined}
+            onPlay={() => setIsPlaying(true)}
+            onPause={() => setIsPlaying(false)}
+            onTimeUpdate={(event) => setPlaybackSeconds(event.currentTarget.currentTime)}
+            onLoadedMetadata={(event) => setPlaybackDuration(event.currentTarget.duration || currentSong?.duration_seconds || 0)}
+            onEnded={() => next()}
+          />
+
+          <div className="flex flex-wrap items-center justify-between gap-5">
+            <div className="min-w-0">
+              <p className="text-xs font-medium uppercase tracking-[0.16em] text-zinc-500">Now playing</p>
+              <p className="mt-2 truncate text-xl font-semibold">{currentSong?.title || 'Nothing queued'}</p>
+              <p className="mt-1 truncate text-sm text-zinc-500">{currentSong?.artist || 'Choose a song from your library'}</p>
+            </div>
+            <button
+              type="button"
+              onClick={clearQueue}
+              disabled={queue.length === 0}
+              className="text-xs text-zinc-500 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              Clear queue
+            </button>
+          </div>
+
+          <input
+            aria-label="Playback position"
+            type="range"
+            min="0"
+            max={playbackDuration || 1}
+            step="0.1"
+            value={Math.min(playbackSeconds, playbackDuration || 1)}
+            onChange={(event) => {
+              const seconds = Number(event.target.value)
+              if (audioRef.current) {
+                audioRef.current.currentTime = seconds
+                setPlaybackSeconds(seconds)
+              }
+            }}
+            className="mt-6 w-full accent-lime-300"
+          />
+          <div className="mt-2 flex justify-between text-xs tabular-nums text-zinc-500">
+            <span>{formatDuration(playbackSeconds)}</span>
+            <span>{formatDuration(playbackDuration)}</span>
+          </div>
+
+          <div className="mt-5 flex items-center justify-center gap-3">
+            <button type="button" onClick={previous} disabled={queue.length === 0} className="control-button" aria-label="Previous song">|‹</button>
+            <button type="button" onClick={togglePlayback} disabled={!currentSong} className="grid h-12 w-12 place-items-center rounded-full bg-lime-300 text-zinc-950" aria-label={isPlaying ? 'Pause' : 'Play'}>
+              {isPlaying ? 'Ⅱ' : '▶'}
+            </button>
+            <button type="button" onClick={next} disabled={queue.length === 0} className="control-button" aria-label="Next song">›|</button>
+          </div>
+
+          <div className="mt-6 border-t border-white/10 pt-5">
+            <div className="mb-3 flex items-center justify-between gap-4">
+              <p className="text-xs font-medium uppercase tracking-[0.16em] text-zinc-500">Synced lyrics</p>
+              {lyrics?.source && lyrics.source !== 'none' && (
+                <span className="text-xs text-zinc-600">
+                  {lyrics.source === 'local-lrc' ? 'Local .lrc' : 'LRCLIB'}
+                </span>
+              )}
+            </div>
+            {isLoadingLyrics ? (
+              <p className="py-6 text-center text-sm text-zinc-500">Loading lyrics…</p>
+            ) : lyricLines.length > 0 ? (
+              <div className="max-h-52 overflow-y-auto px-2 text-center">
+                {lyricLines.map((line, index) => (
+                  <button
+                    type="button"
+                    key={`${line.time}-${index}`}
+                    onClick={() => {
+                      if (audioRef.current) {
+                        audioRef.current.currentTime = line.time
+                        setPlaybackSeconds(line.time)
+                      }
+                    }}
+                    className={`block w-full py-1.5 transition ${index === activeLyricIndex ? 'text-base font-semibold text-lime-300' : 'text-sm text-zinc-500'}`}
+                  >
+                    {line.text}
+                  </button>
+                ))}
+              </div>
+            ) : lyrics?.plain_lyrics ? (
+              <p className="max-h-52 overflow-y-auto whitespace-pre-line text-center text-sm leading-7 text-zinc-400">
+                {lyrics.plain_lyrics}
+              </p>
+            ) : (
+              <p className="py-6 text-center text-sm text-zinc-500">
+                {currentSong ? 'No lyrics found for this song.' : 'Queue a song to view lyrics.'}
+              </p>
+            )}
+          </div>
+
+          {queue.length > 0 && (
+            <div className="mt-6 border-t border-white/10 pt-5">
+              <p className="mb-3 text-xs font-medium uppercase tracking-[0.16em] text-zinc-500">
+                Queue · {queue.length}
+              </p>
+              <div className="grid max-h-44 gap-2 overflow-y-auto">
+                {queue.map((song, index) => (
+                  <button
+                    type="button"
+                    key={`${song.id}-${index}`}
+                    onClick={() => void playQueueFrom(index)}
+                    className={`grid grid-cols-[auto_1fr] items-center gap-3 rounded-xl px-3 py-2 text-left ${index === currentIndex ? 'bg-lime-300/10 text-lime-300' : 'bg-black/20 text-zinc-300'}`}
+                  >
+                    <span className="text-xs tabular-nums">{index + 1}</span>
+                    <span className="truncate text-sm">{song.title}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </section>
+
         <footer className="border-t border-white/10 py-5 text-xs text-zinc-600">
-          Stage 2 of 8 · Folder scan and SQLite
+          Stage 4 of 8 · Synced lyrics
         </footer>
       </div>
     </main>
@@ -279,10 +479,41 @@ function Track({ label, color }: { label: string; color: string }) {
 
 interface LibrarySong {
   id: number
+  path: string
   title: string
   artist: string
   album: string
   duration_seconds: number
+}
+
+interface LyricsResult {
+  synced_lyrics: string | null
+  plain_lyrics: string | null
+  source: string
+}
+
+interface LyricLine {
+  time: number
+  text: string
+}
+
+function parseLyrics(content: string): LyricLine[] {
+  const timestamp = /^\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?\](.*)$/
+
+  return content
+    .split(/\r?\n/)
+    .map((line) => {
+      const match = line.match(timestamp)
+      if (!match) return null
+      const minutes = Number(match[1])
+      const seconds = Number(match[2])
+      const fraction = Number((match[3] || '0').padEnd(3, '0'))
+      const text = match[4].trim()
+      if (!text) return null
+      return { time: minutes * 60 + seconds + fraction / 1000, text }
+    })
+    .filter((line): line is LyricLine => line !== null)
+    .sort((a, b) => a.time - b.time)
 }
 
 function formatDuration(seconds: number) {
