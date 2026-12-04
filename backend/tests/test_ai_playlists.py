@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
+import ai_playlists
 import app as library_app
 from ai_playlists import EmbeddingUnavailableError
 from database import LibraryDatabase
@@ -41,6 +42,7 @@ def test_ai_playlist_matches_only_cached_local_library(tmp_path, monkeypatch):
         raise ImportError("sqlite-vec disabled for fallback test")
 
     monkeypatch.setattr(library_app, "embed_texts", fake_embed_texts)
+    monkeypatch.setattr(ai_playlists, "embed_texts", fake_embed_texts)
     monkeypatch.setattr(
         LibraryDatabase,
         "_search_with_sqlite_vec",
@@ -79,6 +81,7 @@ def test_ai_playlist_reports_missing_model_dependency(tmp_path, monkeypatch):
         raise EmbeddingUnavailableError("Install the AI dependencies.")
 
     monkeypatch.setattr(library_app, "embed_texts", unavailable)
+    monkeypatch.setattr(ai_playlists, "embed_texts", unavailable)
     response = TestClient(library_app.app).post(
         "/playlists/ai",
         json={"prompt": "upbeat pop"},

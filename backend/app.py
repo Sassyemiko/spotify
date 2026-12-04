@@ -1,4 +1,3 @@
-import hashlib
 import logging
 import os
 from pathlib import Path
@@ -13,9 +12,10 @@ import httpx
 from ai_playlists import (
     MODEL_NAME,
     EmbeddingUnavailableError,
+    average_taste_vector,
+    ensure_song_embeddings,
     embed_texts,
     normalize_vectors,
-    song_embedding_text,
 )
 from database import LibraryDatabase
 from scanner import scan_folder
@@ -93,38 +93,8 @@ def ai_playlist(request: AIPlaylistRequest):
             "songs": [],
         }
 
-    texts = {song["id"]: song_embedding_text(song) for song in songs}
-    hashes = {
-        song_id: hashlib.sha256(text.encode("utf-8")).hexdigest()
-        for song_id, text in texts.items()
-    }
-    cached = database.get_song_embeddings(MODEL_NAME)
-    missing = [
-        song for song in songs
-        if song["id"] not in cached
-        or cached[song["id"]]["content_hash"] != hashes[song["id"]]
-    ]
-
     try:
-        if missing:
-            song_vectors = normalize_vectors(
-                embed_texts([texts[song["id"]] for song in missing], MODEL_NAME)
-            )
-            if song_vectors.shape[0] != len(missing):
-                raise ValueError("The embedding model returned an unexpected number of vectors.")
-            database.save_song_embeddings(
-                MODEL_NAME,
-                [
-                    {
-                        "song_id": song["id"],
-                        "content_hash": hashes[song["id"]],
-                        "dimensions": int(song_vectors.shape[1]),
-                        "vector": song_vectors[index].tobytes(),
-                    }
-                    for index, song in enumerate(missing)
-                ],
-            )
-
+        ensure_song_embeddings(database, songs, MODEL_NAME)
         query_vector = normalize_vectors(embed_texts([request.prompt], MODEL_NAME))[0]
         results, search_method = database.search_song_embeddings(
             MODEL_NAME,
@@ -148,6 +118,42 @@ def ai_playlist(request: AIPlaylistRequest):
             {**song, "id": song["song_id"]}
             for song in results
         ],
+    }
+
+
+@app.post("/blend/profile")
+def blend_profile():
+    songs = database.list_songs()
+    if not songs:
+        raise HTTPException(status_code=400, detail="Scan music into your library first.")
+
+    try:
+        ensure_song_embeddings(database, songs, MODEL_NAME)
+        embeddings = database.get_song_embeddings(MODEL_NAME)
+        vectors = [
+            embeddings[song["id"]]["vector"]
+            for song in songs
+            if song["id"] in embeddings
+        ]
+        if len(vectors) != len(songs):
+            raise ValueError("Could not build embeddings for every song in the library.")
+        taste_vector = average_taste_vector(vectors)
+    except EmbeddingUnavailableError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    except Exception as error:
+        logger.exception("Could not build a taste profile")
+        raise HTTPException(
+            status_code=500,
+            detail=f"Could not build a taste profile: {error}",
+        ) from error
+
+    return {
+        "format": "local-music-taste-profile",
+        "format_version": 1,
+        "model": MODEL_NAME,
+        "dimensions": int(taste_vector.shape[0]),
+        "song_count": len(songs),
+        "vector": taste_vector.tolist(),
     }
 
 

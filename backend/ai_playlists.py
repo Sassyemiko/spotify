@@ -1,3 +1,4 @@
+import hashlib
 import os
 from functools import lru_cache
 
@@ -59,3 +60,44 @@ def song_embedding_text(song: dict) -> str:
         for label, value in fields
         if value and value != "Unknown"
     )
+
+
+def ensure_song_embeddings(database, songs: list[dict], model_name: str = MODEL_NAME) -> None:
+    texts = {song["id"]: song_embedding_text(song) for song in songs}
+    hashes = {
+        song_id: hashlib.sha256(text.encode("utf-8")).hexdigest()
+        for song_id, text in texts.items()
+    }
+    cached = database.get_song_embeddings(model_name)
+    missing = [
+        song for song in songs
+        if song["id"] not in cached
+        or cached[song["id"]]["content_hash"] != hashes[song["id"]]
+    ]
+    if not missing:
+        return
+
+    vectors = normalize_vectors(
+        embed_texts([texts[song["id"]] for song in missing], model_name)
+    )
+    if vectors.shape[0] != len(missing):
+        raise ValueError("The embedding model returned an unexpected number of vectors.")
+    database.save_song_embeddings(
+        model_name,
+        [
+            {
+                "song_id": song["id"],
+                "content_hash": hashes[song["id"]],
+                "dimensions": int(vectors.shape[1]),
+                "vector": vectors[index].tobytes(),
+            }
+            for index, song in enumerate(missing)
+        ],
+    )
+
+
+def average_taste_vector(vectors: list[bytes]) -> np.ndarray:
+    if not vectors:
+        raise ValueError("At least one song embedding is required.")
+    matrix = np.stack([np.frombuffer(vector, dtype=np.float32) for vector in vectors])
+    return normalize_vectors(np.mean(matrix, axis=0, keepdims=True))[0]

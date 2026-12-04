@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { runCrossfadeProof, type CrossfadeProof } from './audio/runCrossfadeProof'
 import { usePlayerStore } from './store/player'
@@ -41,6 +41,11 @@ function App() {
   const [aiError, setAiError] = useState('')
   const [aiSearchMethod, setAiSearchMethod] = useState('')
   const [isGeneratingPlaylist, setIsGeneratingPlaylist] = useState(false)
+  const [tasteProfileName, setTasteProfileName] = useState('My taste')
+  const [localTasteProfile, setLocalTasteProfile] = useState<TasteProfile | null>(null)
+  const [friendTasteProfile, setFriendTasteProfile] = useState<TasteProfile | null>(null)
+  const [isBuildingTasteProfile, setIsBuildingTasteProfile] = useState(false)
+  const [blendError, setBlendError] = useState('')
 
   useEffect(() => {
     void loadSongs()
@@ -150,6 +155,61 @@ function App() {
       setIsGeneratingPlaylist(false)
     }
   }
+
+  async function buildTasteProfile() {
+    setIsBuildingTasteProfile(true)
+    setBlendError('')
+    try {
+      const response = await fetch('http://127.0.0.1:8000/blend/profile', { method: 'POST' })
+      const data = (await response.json()) as TasteProfileResponse
+      if (!response.ok) throw new Error(data.detail || 'Could not build your taste profile.')
+      setLocalTasteProfile(parseTasteProfile(data))
+    } catch (cause) {
+      setBlendError(cause instanceof Error ? cause.message : 'Could not build your taste profile.')
+    } finally {
+      setIsBuildingTasteProfile(false)
+    }
+  }
+
+  function downloadTasteProfile() {
+    if (!localTasteProfile) return
+    const profile = {
+      ...localTasteProfile,
+      profile_name: tasteProfileName.trim() || 'My taste',
+      created_at: new Date().toISOString(),
+    }
+    const blob = new Blob([JSON.stringify(profile, null, 2)], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `${profile.profile_name.replace(/[^a-z0-9_-]+/gi, '-')}-taste-profile.json`
+    link.click()
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }
+
+  async function importTasteProfile(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0]
+    if (!file) return
+
+    try {
+      if (file.size > 1_000_000) throw new Error('Taste profile file is too large.')
+      const parsed: unknown = JSON.parse(await file.text())
+      setFriendTasteProfile(parseTasteProfile(parsed))
+      setBlendError('')
+    } catch (cause) {
+      setFriendTasteProfile(null)
+      setBlendError(cause instanceof Error ? cause.message : 'This is not a valid taste profile.')
+    } finally {
+      event.target.value = ''
+    }
+  }
+
+  const tasteMatchScore = calculateTasteMatch(localTasteProfile, friendTasteProfile)
+  const tasteProfileMismatch = Boolean(
+    localTasteProfile && friendTasteProfile
+    && (localTasteProfile.model !== friendTasteProfile.model
+      || localTasteProfile.dimensions !== friendTasteProfile.dimensions),
+  )
 
     const currentSong = currentIndex >= 0 ? queue[currentIndex] : null
 
@@ -749,8 +809,89 @@ function App() {
           )}
         </section>
 
+        <section className="mb-10 rounded-3xl border border-white/10 bg-gradient-to-br from-lime-950/50 via-zinc-900 to-cyan-950/40 p-6 sm:p-8">
+          <div>
+            <p className="text-xs font-medium uppercase tracking-[0.18em] text-lime-300">Your music, compared</p>
+            <h2 className="mt-2 text-3xl font-semibold">Blend</h2>
+            <p className="mt-3 max-w-2xl text-sm leading-6 text-zinc-400">
+              Build a taste vector from your library, export it, and compare it with a friend’s file. The profile shares no song names or paths; no account or server is used.
+            </p>
+            <p className="mt-2 text-xs text-zinc-500">
+              Score is cosine similarity scaled from 0 to 100. Both profiles need the same embedding model.
+            </p>
+          </div>
+
+          <div className="mt-6 grid gap-6 md:grid-cols-2">
+            <div className="rounded-2xl bg-black/20 p-5">
+              <label htmlFor="taste-profile-name" className="text-sm font-medium">Profile name</label>
+              <input
+                id="taste-profile-name"
+                value={tasteProfileName}
+                onChange={(event) => setTasteProfileName(event.target.value)}
+                maxLength={60}
+                className="mt-2 w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2.5 text-sm outline-none focus:border-lime-300/50"
+              />
+              <button
+                type="button"
+                onClick={buildTasteProfile}
+                disabled={isBuildingTasteProfile || songs.length === 0}
+                className="mt-4 w-full rounded-xl bg-lime-300 px-4 py-3 text-sm font-semibold text-zinc-950 hover:bg-lime-200 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {isBuildingTasteProfile ? 'Building your profile…' : 'Build my taste profile'}
+              </button>
+              {localTasteProfile && (
+                <div className="mt-4">
+                  <p className="text-xs text-zinc-400">
+                    Profile built from {localTasteProfile.song_count} library songs.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={downloadTasteProfile}
+                    className="mt-3 rounded-lg border border-white/15 px-3 py-2 text-xs font-medium hover:bg-white/[0.06]"
+                  >
+                    Export profile file
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="rounded-2xl bg-black/20 p-5">
+              <p className="text-sm font-medium">Compare with a friend</p>
+              <label className="mt-4 inline-flex cursor-pointer rounded-lg border border-white/15 px-3 py-2 text-xs font-medium hover:bg-white/[0.06]">
+                Import taste profile
+                <input
+                  type="file"
+                  accept=".json,application/json"
+                  onChange={importTasteProfile}
+                  className="sr-only"
+                />
+              </label>
+              {friendTasteProfile && (
+                <p className="mt-3 text-xs text-zinc-400">
+                  Imported {friendTasteProfile.profile_name || 'friend’s profile'} · {friendTasteProfile.song_count} songs
+                </p>
+              )}
+              {tasteProfileMismatch ? (
+                <p role="status" className="mt-4 text-sm text-amber-300">
+                  These profiles use different embedding models and can’t be compared.
+                </p>
+              ) : tasteMatchScore !== null ? (
+                <div className="mt-4 flex items-end gap-2">
+                  <span className="text-5xl font-bold tracking-tight text-lime-300">{tasteMatchScore}</span>
+                  <span className="pb-1 text-sm text-zinc-400">/ 100 taste match</span>
+                </div>
+              ) : (
+                <p className="mt-4 text-xs leading-5 text-zinc-500">
+                  Build your profile and import a friend’s JSON profile to see your match score.
+                </p>
+              )}
+            </div>
+          </div>
+          {blendError && <p role="status" className="mt-4 text-sm text-amber-300">{blendError}</p>}
+        </section>
+
         <footer className="border-t border-white/10 py-5 text-xs text-zinc-600">
-          Stage 7 of 8 · AI playlists
+          Stage 8 of 8 · Blend and taste match
         </footer>
       </div>
     </main>
@@ -812,6 +953,21 @@ interface RecommendedSong extends LibrarySong {
   similarity: number
 }
 
+interface TasteProfile {
+  format: 'local-music-taste-profile'
+  format_version: 1
+  model: string
+  dimensions: number
+  song_count: number
+  vector: number[]
+  profile_name?: string
+  created_at?: string
+}
+
+interface TasteProfileResponse extends Partial<TasteProfile> {
+  detail?: string
+}
+
 interface AIPlaylistResponse {
   detail?: string
   model?: string
@@ -837,6 +993,69 @@ interface LyricsResult {
 interface LyricLine {
   time: number
   text: string
+}
+
+function parseTasteProfile(value: unknown): TasteProfile {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new Error('This is not a valid taste profile.')
+  }
+  const profile = value as Record<string, unknown>
+  const dimensions = profile.dimensions
+  const songCount = profile.song_count
+  const rawVector = profile.vector
+  if (
+    profile.format !== 'local-music-taste-profile'
+    || profile.format_version !== 1
+    || typeof profile.model !== 'string'
+    || typeof dimensions !== 'number'
+    || !Number.isInteger(dimensions)
+    || dimensions < 1
+    || dimensions > 4096
+    || typeof songCount !== 'number'
+    || !Number.isInteger(songCount)
+    || songCount < 1
+    || !Array.isArray(rawVector)
+    || rawVector.length !== dimensions
+  ) {
+    throw new Error('This is not a supported taste profile.')
+  }
+  const vector = rawVector.filter(
+    (item): item is number => typeof item === 'number' && Number.isFinite(item),
+  )
+  if (vector.length !== rawVector.length || vector.every((item) => item === 0)) {
+    throw new Error('Taste profile contains an invalid vector.')
+  }
+  return {
+    format: 'local-music-taste-profile',
+    format_version: 1,
+    model: profile.model,
+    dimensions,
+    song_count: songCount,
+    vector,
+    ...(typeof profile.profile_name === 'string' ? { profile_name: profile.profile_name } : {}),
+    ...(typeof profile.created_at === 'string' ? { created_at: profile.created_at } : {}),
+  }
+}
+
+function calculateTasteMatch(
+  first: TasteProfile | null,
+  second: TasteProfile | null,
+): number | null {
+  if (
+    !first
+    || !second
+    || first.model !== second.model
+    || first.dimensions !== second.dimensions
+    || first.vector.length !== second.vector.length
+  ) {
+    return null
+  }
+  const dot = first.vector.reduce((sum, value, index) => sum + value * second.vector[index], 0)
+  const firstNorm = Math.sqrt(first.vector.reduce((sum, value) => sum + value * value, 0))
+  const secondNorm = Math.sqrt(second.vector.reduce((sum, value) => sum + value * value, 0))
+  if (firstNorm === 0 || secondNorm === 0) return null
+  const cosine = dot / (firstNorm * secondNorm)
+  return Math.round(Math.max(0, Math.min(1, cosine)) * 100)
 }
 
 function parseLyrics(content: string): LyricLine[] {
