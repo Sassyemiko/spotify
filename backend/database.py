@@ -1,7 +1,12 @@
 import sqlite3
+import logging
 from pathlib import Path
 from typing import Iterable
 
+import numpy as np
+
+
+logger = logging.getLogger(__name__)
 
 class LibraryDatabase:
     def __init__(self, db_path: Path):
@@ -52,6 +57,20 @@ class LibraryDatabase:
                     song_id INTEGER NOT NULL,
                     started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                     listened_seconds REAL NOT NULL DEFAULT 0,
+                    FOREIGN KEY(song_id) REFERENCES songs(id) ON DELETE CASCADE
+                )
+                """
+            )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS song_embeddings (
+                    song_id INTEGER NOT NULL,
+                    model_name TEXT NOT NULL,
+                    content_hash TEXT NOT NULL,
+                    dimensions INTEGER NOT NULL,
+                    vector BLOB NOT NULL,
+                    indexed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY(song_id, model_name),
                     FOREIGN KEY(song_id) REFERENCES songs(id) ON DELETE CASCADE
                 )
                 """
@@ -238,3 +257,177 @@ class LibraryDatabase:
             "top_artists": [dict(row) for row in top_artists],
             "top_genres": [dict(row) for row in top_genres],
         }
+
+    def get_song_embeddings(self, model_name: str) -> dict[int, dict]:
+        with self.connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT song_id, content_hash, dimensions, vector
+                FROM song_embeddings
+                WHERE model_name = ?
+                """,
+                (model_name,),
+            ).fetchall()
+            return {row["song_id"]: dict(row) for row in rows}
+
+    def save_song_embeddings(
+        self,
+        model_name: str,
+        embeddings: Iterable[dict],
+    ) -> None:
+        with self.connect() as connection:
+            connection.executemany(
+                """
+                INSERT INTO song_embeddings (
+                    song_id, model_name, content_hash, dimensions, vector
+                )
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(song_id, model_name) DO UPDATE SET
+                    content_hash = excluded.content_hash,
+                    dimensions = excluded.dimensions,
+                    vector = excluded.vector,
+                    indexed_at = CURRENT_TIMESTAMP
+                """,
+                [
+                    (
+                        item["song_id"],
+                        model_name,
+                        item["content_hash"],
+                        item["dimensions"],
+                        item["vector"],
+                    )
+                    for item in embeddings
+                ],
+            )
+
+    def search_song_embeddings(
+        self,
+        model_name: str,
+        query_vector: np.ndarray,
+        limit: int,
+    ) -> tuple[list[dict], str]:
+        with self.connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT e.song_id, e.vector, s.title, s.artist, s.album,
+                       s.genre, s.path, s.duration_seconds
+                FROM song_embeddings e
+                JOIN songs s ON s.id = e.song_id
+                WHERE e.model_name = ?
+                """,
+                (model_name,),
+            ).fetchall()
+            if not rows:
+                return [], "none"
+
+            dimension = int(query_vector.shape[0])
+            if any(row["vector"] is None or row["vector"] == b"" for row in rows):
+                raise ValueError("A stored song embedding is empty.")
+            if any(row["song_id"] is None for row in rows):
+                raise ValueError("A stored song embedding has no song.")
+
+            try:
+                results = self._search_with_sqlite_vec(
+                    connection,
+                    model_name,
+                    query_vector,
+                    rows,
+                    limit,
+                )
+                return results, "sqlite-vec"
+            except Exception as error:
+                logger.info("Using NumPy cosine search because sqlite-vec is unavailable: %s", error)
+
+            return self._search_with_numpy(query_vector, rows, limit), "numpy"
+
+    @staticmethod
+    def _search_with_numpy(
+        query_vector: np.ndarray,
+        rows: list[sqlite3.Row],
+        limit: int,
+    ) -> list[dict]:
+        matrix = np.stack([
+            np.frombuffer(row["vector"], dtype=np.float32)
+            for row in rows
+        ])
+        if matrix.shape[1] != query_vector.shape[0]:
+            raise ValueError("Stored embedding dimensions do not match the query.")
+        matrix_norms = np.linalg.norm(matrix, axis=1)
+        if np.any(matrix_norms == 0):
+            raise ValueError("A stored song embedding is empty.")
+        similarities = (matrix @ query_vector) / matrix_norms
+        indices = np.argsort(-similarities)[:limit]
+        return [
+            {
+                **{key: row[key] for key in (
+                    "song_id", "title", "artist", "album", "genre",
+                    "path", "duration_seconds",
+                )},
+                "similarity": float(similarities[index]),
+            }
+            for index in indices
+            for row in (rows[int(index)],)
+        ]
+
+    @staticmethod
+    def _search_with_sqlite_vec(
+        connection: sqlite3.Connection,
+        model_name: str,
+        query_vector: np.ndarray,
+        rows: list[sqlite3.Row],
+        limit: int,
+    ) -> list[dict]:
+        import sqlite_vec
+
+        dimension = int(query_vector.shape[0])
+        table_name = f"song_vectors_{dimension}"
+        connection.enable_load_extension(True)
+        try:
+            sqlite_vec.load(connection)
+        finally:
+            connection.enable_load_extension(False)
+
+        connection.execute(
+            f"""
+            CREATE VIRTUAL TABLE IF NOT EXISTS {table_name}
+            USING vec0(song_id INTEGER PRIMARY KEY, embedding float[{dimension}])
+            """
+        )
+        connection.execute(f"DELETE FROM {table_name}")
+        connection.executemany(
+            f"INSERT INTO {table_name} (song_id, embedding) VALUES (?, ?)",
+            [
+                (
+                    row["song_id"],
+                    sqlite_vec.serialize_float32(
+                        np.frombuffer(row["vector"], dtype=np.float32).tolist()
+                    ),
+                )
+                for row in rows
+            ],
+        )
+
+        matches = connection.execute(
+            f"""
+            SELECT song_id, distance
+            FROM {table_name}
+            WHERE embedding MATCH ? AND k = ?
+            ORDER BY distance
+            """,
+            (
+                sqlite_vec.serialize_float32(query_vector.tolist()),
+                limit,
+            ),
+        ).fetchall()
+        songs = {row["song_id"]: row for row in rows}
+        return [
+            {
+                **{key: songs[match["song_id"]][key] for key in (
+                    "song_id", "title", "artist", "album", "genre",
+                    "path", "duration_seconds",
+                )},
+                "similarity": max(-1.0, min(1.0, 1 - (match["distance"] ** 2 / 2))),
+            }
+            for match in matches
+            if match["song_id"] in songs
+        ]

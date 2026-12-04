@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { runCrossfadeProof, type CrossfadeProof } from './audio/runCrossfadeProof'
 import { usePlayerStore } from './store/player'
@@ -36,6 +36,11 @@ function App() {
   const [wrappedSlide, setWrappedSlide] = useState(0)
   const [isLoadingWrapped, setIsLoadingWrapped] = useState(true)
   const playSessionRef = useRef<{ startedAt: number; playId: Promise<number | null> } | null>(null)
+  const [aiPrompt, setAiPrompt] = useState('')
+  const [aiSongs, setAiSongs] = useState<RecommendedSong[]>([])
+  const [aiError, setAiError] = useState('')
+  const [aiSearchMethod, setAiSearchMethod] = useState('')
+  const [isGeneratingPlaylist, setIsGeneratingPlaylist] = useState(false)
 
   useEffect(() => {
     void loadSongs()
@@ -118,6 +123,31 @@ function App() {
       if (data.songs.length > 0) setLibraryMessage(`${data.songs.length} songs in your library`)
     } catch {
       setLibraryMessage('Library backend is not running.')
+    }
+  }
+
+  async function generateAIPlaylist(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (isGeneratingPlaylist) return
+
+    setIsGeneratingPlaylist(true)
+    setAiError('')
+    try {
+      const response = await fetch('http://127.0.0.1:8000/playlists/ai', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt: aiPrompt, limit: 20 }),
+      })
+      const data = (await response.json()) as AIPlaylistResponse
+      if (!response.ok) throw new Error(data.detail || 'Could not generate a playlist.')
+      setAiSongs(data.songs)
+      setAiSearchMethod(data.vector_search)
+      if (data.songs.length === 0) setAiError('Scan some music into your library first.')
+    } catch (cause) {
+      setAiSongs([])
+      setAiError(cause instanceof Error ? cause.message : 'Could not generate a playlist.')
+    } finally {
+      setIsGeneratingPlaylist(false)
     }
   }
 
@@ -355,6 +385,79 @@ function App() {
                     : 'Run 6-second audio test'}
             </button>
           </motion.section>
+        </section>
+
+        <section className="mb-10 rounded-3xl border border-white/10 bg-white/[0.035] p-6 sm:p-8">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div>
+              <p className="text-xs font-medium uppercase tracking-[0.16em] text-lime-300">Personalized discovery</p>
+              <h2 className="mt-2 text-2xl font-semibold">AI playlist</h2>
+              <p className="mt-2 max-w-xl text-sm leading-6 text-zinc-400">
+                Describe a mood, activity, or sound. Recommendations are matched against tags in your local library only.
+              </p>
+            </div>
+            {aiSearchMethod && (
+              <span className="rounded-full border border-white/10 px-3 py-1 text-xs text-zinc-500">
+                Search: {aiSearchMethod}
+              </span>
+            )}
+          </div>
+
+          <form onSubmit={generateAIPlaylist} className="mt-6 flex flex-col gap-3 sm:flex-row">
+            <input
+              aria-label="Describe your playlist"
+              value={aiPrompt}
+              onChange={(event) => setAiPrompt(event.target.value)}
+              minLength={3}
+              maxLength={500}
+              placeholder="e.g. mellow acoustic songs for a rainy evening"
+              className="min-w-0 flex-1 rounded-xl border border-white/10 bg-black/30 px-4 py-3 text-sm text-white outline-none placeholder:text-zinc-600 focus:border-lime-300/50"
+            />
+            <button
+              type="submit"
+              disabled={isGeneratingPlaylist || aiPrompt.trim().length < 3}
+              className="rounded-xl bg-lime-300 px-5 py-3 text-sm font-semibold text-zinc-950 transition hover:bg-lime-200 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {isGeneratingPlaylist ? 'Finding songs…' : 'Generate'}
+            </button>
+          </form>
+
+          {aiError && <p role="status" className="mt-4 text-sm text-amber-300">{aiError}</p>}
+          {aiSongs.length > 0 && (
+            <div className="mt-6">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+                <p className="text-sm text-zinc-400">{aiSongs.length} matches from your library</p>
+                <button
+                  type="button"
+                  onClick={() => setQueue(aiSongs)}
+                  className="rounded-lg border border-white/10 px-3 py-2 text-xs font-medium text-zinc-200 hover:bg-white/[0.06]"
+                >
+                  Play playlist
+                </button>
+              </div>
+              <div className="grid max-h-72 gap-2 overflow-y-auto">
+                {aiSongs.map((song) => (
+                  <div
+                    key={song.id}
+                    className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-3 rounded-xl bg-black/20 px-4 py-3"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-medium">{song.title}</p>
+                      <p className="truncate text-xs text-zinc-500">{song.artist} · {song.album}</p>
+                    </div>
+                    <span className="text-xs tabular-nums text-zinc-500">{song.similarity.toFixed(2)}</span>
+                    <button
+                      type="button"
+                      onClick={() => addToQueue(song)}
+                      className="rounded-lg border border-white/10 px-2.5 py-1.5 text-xs text-zinc-400 hover:text-white"
+                    >
+                      Add
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </section>
 
         <section className="mb-10 rounded-3xl border border-white/10 bg-white/[0.035] p-6 sm:p-8">
@@ -647,7 +750,7 @@ function App() {
         </section>
 
         <footer className="border-t border-white/10 py-5 text-xs text-zinc-600">
-          Stage 5 of 8 · Year Wrapped
+          Stage 7 of 8 · AI playlists
         </footer>
       </div>
     </main>
@@ -703,6 +806,17 @@ interface LibrarySong {
   artist: string
   album: string
   duration_seconds: number
+}
+
+interface RecommendedSong extends LibrarySong {
+  similarity: number
+}
+
+interface AIPlaylistResponse {
+  detail?: string
+  model?: string
+  vector_search: string
+  songs: RecommendedSong[]
 }
 
 interface WrappedStats {

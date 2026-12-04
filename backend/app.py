@@ -1,3 +1,5 @@
+import hashlib
+import logging
 import os
 from pathlib import Path
 
@@ -8,10 +10,18 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 import httpx
 
+from ai_playlists import (
+    MODEL_NAME,
+    EmbeddingUnavailableError,
+    embed_texts,
+    normalize_vectors,
+    song_embedding_text,
+)
 from database import LibraryDatabase
 from scanner import scan_folder
 
 
+logger = logging.getLogger(__name__)
 DATA_DIR = Path(os.environ.get("LOCAL_MUSIC_DATA", Path.home() / ".local-music"))
 database = LibraryDatabase(DATA_DIR / "library.sqlite3")
 
@@ -34,6 +44,11 @@ class PlayRequest(BaseModel):
 
 class PlayDurationRequest(BaseModel):
     listened_seconds: float = Field(ge=0)
+
+
+class AIPlaylistRequest(BaseModel):
+    prompt: str = Field(min_length=3, max_length=500)
+    limit: int = Field(default=20, ge=1, le=50)
 
 
 @app.get("/health")
@@ -65,6 +80,75 @@ def wrapped(year: int):
     if year < 1900 or year > 9999:
         raise HTTPException(status_code=400, detail="Year must be between 1900 and 9999")
     return database.get_wrapped(year)
+
+
+@app.post("/playlists/ai")
+def ai_playlist(request: AIPlaylistRequest):
+    songs = database.list_songs()
+    if not songs:
+        return {
+            "prompt": request.prompt,
+            "model": MODEL_NAME,
+            "vector_search": "none",
+            "songs": [],
+        }
+
+    texts = {song["id"]: song_embedding_text(song) for song in songs}
+    hashes = {
+        song_id: hashlib.sha256(text.encode("utf-8")).hexdigest()
+        for song_id, text in texts.items()
+    }
+    cached = database.get_song_embeddings(MODEL_NAME)
+    missing = [
+        song for song in songs
+        if song["id"] not in cached
+        or cached[song["id"]]["content_hash"] != hashes[song["id"]]
+    ]
+
+    try:
+        if missing:
+            song_vectors = normalize_vectors(
+                embed_texts([texts[song["id"]] for song in missing], MODEL_NAME)
+            )
+            if song_vectors.shape[0] != len(missing):
+                raise ValueError("The embedding model returned an unexpected number of vectors.")
+            database.save_song_embeddings(
+                MODEL_NAME,
+                [
+                    {
+                        "song_id": song["id"],
+                        "content_hash": hashes[song["id"]],
+                        "dimensions": int(song_vectors.shape[1]),
+                        "vector": song_vectors[index].tobytes(),
+                    }
+                    for index, song in enumerate(missing)
+                ],
+            )
+
+        query_vector = normalize_vectors(embed_texts([request.prompt], MODEL_NAME))[0]
+        results, search_method = database.search_song_embeddings(
+            MODEL_NAME,
+            query_vector,
+            min(request.limit, len(songs)),
+        )
+    except EmbeddingUnavailableError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    except Exception as error:
+        logger.exception("AI playlist generation failed")
+        raise HTTPException(
+            status_code=500,
+            detail=f"AI playlist generation failed: {error}",
+        ) from error
+
+    return {
+        "prompt": request.prompt,
+        "model": MODEL_NAME,
+        "vector_search": search_method,
+        "songs": [
+            {**song, "id": song["song_id"]}
+            for song in results
+        ],
+    }
 
 
 @app.get("/audio/{song_id}")
