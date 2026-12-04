@@ -1,212 +1,53 @@
 import { useEffect, useRef, useState } from 'react'
-import { AnimatePresence, motion } from 'framer-motion'
+import { motion } from 'framer-motion'
 import { runCrossfadeProof, type CrossfadeProof } from './audio/runCrossfadeProof'
 import { usePlayerStore } from './store/player'
 
 const TEST_DURATION_SECONDS = 6
+const artists = [
+  { name: 'Travis Scott', plays: '4.4M plays', initials: 'TS', color: 'cover-blue' },
+  { name: 'Billie Eilish', plays: '2.0M plays', initials: 'BE', color: 'cover-rose' },
+  { name: 'This Girl', plays: '1.8M plays', initials: 'TG', color: 'cover-teal' },
+  { name: 'Kanye', plays: '1.5M plays', initials: 'K', color: 'cover-orange' },
+  { name: 'Nicki Minaj', plays: '1.2M plays', initials: 'NM', color: 'cover-sand' },
+  { name: 'Starboy', plays: '1.0M plays', initials: 'SB', color: 'cover-red' },
+]
+const tracks = [
+  { title: 'Havana', artist: 'Camila Cabello', length: '3:45', initials: 'H', color: 'cover-orange' },
+  { title: 'Jesus Is King', artist: 'Kanye West', length: '3:45', initials: 'J', color: 'cover-sand' },
+  { title: 'Closer', artist: 'The Chainsmokers', length: '3:45', initials: 'C', color: 'cover-rose' },
+  { title: 'Lean On', artist: 'Major Lazer, DJ Snake', length: '3:45', initials: 'L', color: 'cover-violet' },
+]
+const releases = [
+  { title: 'The Times', artist: 'Bob Dylan', initials: 'BD', color: 'cover-sand' },
+  { title: 'The Goat', artist: 'Polo G', initials: 'PG', color: 'cover-rose' },
+  { title: 'Tiger & Roses', artist: 'Lilac Bloom', initials: 'LR', color: 'cover-violet' },
+  { title: 'Spectrum', artist: 'Wolfchild', initials: 'SP', color: 'cover-teal' },
+  { title: 'Violet', artist: 'Fendi Gyal', initials: 'V', color: 'cover-orange' },
+  { title: 'Privacy', artist: 'Cardi B', initials: 'P', color: 'cover-blue' },
+]
+
+type View = 'home' | 'artist' | 'folder'
 
 function App() {
+  const [view, setView] = useState<View>('home')
+  const [activeArtist, setActiveArtist] = useState('Hannah Wants')
+  const [search, setSearch] = useState('')
   const { audioProofStatus, elapsedSeconds, error, setAudioProof } = usePlayerStore()
-  const {
-    queue,
-    currentIndex,
-    isPlaying,
-    setQueue,
-    addToQueue,
-    clearQueue,
-    playAt,
-    next,
-    previous,
-    setIsPlaying,
-  } = usePlayerStore()
-  const [isStarting, setIsStarting] = useState(false)
-  const [songs, setSongs] = useState<LibrarySong[]>([])
-  const [libraryMessage, setLibraryMessage] = useState('No library folder scanned yet.')
-  const [isScanning, setIsScanning] = useState(false)
+  const isStartingRef = useRef(false)
   const proofRef = useRef<CrossfadeProof | null>(null)
   const timerRef = useRef<number | null>(null)
-  const audioRef = useRef<HTMLAudioElement | null>(null)
-  const [playbackSeconds, setPlaybackSeconds] = useState(0)
-  const [playbackDuration, setPlaybackDuration] = useState(0)
-  const [lyrics, setLyrics] = useState<LyricsResult | null>(null)
-  const [isLoadingLyrics, setIsLoadingLyrics] = useState(false)
-  const [historyMessage, setHistoryMessage] = useState('')
-  const [wrappedYear, setWrappedYear] = useState(new Date().getFullYear())
-  const [wrappedStats, setWrappedStats] = useState<WrappedStats | null>(null)
-  const [wrappedSlide, setWrappedSlide] = useState(0)
-  const [isLoadingWrapped, setIsLoadingWrapped] = useState(true)
-  const playSessionRef = useRef<{ startedAt: number; playId: Promise<number | null> } | null>(null)
 
-  useEffect(() => {
-    void loadSongs()
-    return () => {
-      finishPlayHistory()
-      if (timerRef.current !== null) window.clearInterval(timerRef.current)
-      proofRef.current?.stop()
-    }
+  useEffect(() => () => {
+    if (timerRef.current !== null) window.clearInterval(timerRef.current)
+    proofRef.current?.stop()
   }, [])
 
-  useEffect(() => {
-    let active = true
-    setIsLoadingWrapped(true)
-    void fetch(`http://127.0.0.1:8000/wrapped/${wrappedYear}`)
-      .then(async (response) => {
-        if (!response.ok) throw new Error('Could not load Year Wrapped.')
-        return (await response.json()) as WrappedStats
-      })
-      .then((stats) => {
-        if (active) setWrappedStats(stats)
-      })
-      .catch(() => {
-        if (active) setWrappedStats(null)
-      })
-      .finally(() => {
-        if (active) setIsLoadingWrapped(false)
-      })
-    return () => {
-      active = false
-    }
-  }, [wrappedYear])
+  async function startAudioTest() {
+    if (isStartingRef.current || audioProofStatus === 'running') return
 
-  function startPlayHistory() {
-    if (!currentSong || playSessionRef.current) return
-    const songId = currentSong.id
-    const playId = fetch('http://127.0.0.1:8000/history/play', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ song_id: songId }),
-    })
-      .then(async (response) => {
-        if (!response.ok) throw new Error('Play history request failed')
-        const data = (await response.json()) as { play_id: number }
-        return data.play_id
-      })
-      .catch(() => {
-        setHistoryMessage('Listening history could not be saved.')
-        return null
-      })
-    playSessionRef.current = { startedAt: performance.now(), playId }
-    setHistoryMessage('')
-  }
-
-  function finishPlayHistory() {
-    const session = playSessionRef.current
-    if (!session) return
-    playSessionRef.current = null
-    const listenedSeconds = Math.max(0, (performance.now() - session.startedAt) / 1000)
-    void session.playId
-      .then((playId) => {
-        if (playId === null) return
-        return fetch(`http://127.0.0.1:8000/history/${playId}`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ listened_seconds: listenedSeconds }),
-          keepalive: true,
-        }).then((response) => {
-          if (!response.ok) throw new Error('Could not update play duration')
-        })
-      })
-      .catch(() => setHistoryMessage('Listening time could not be saved.'))
-  }
-
-  async function loadSongs() {
-    try {
-      const response = await fetch('http://127.0.0.1:8000/songs')
-      if (!response.ok) throw new Error('Could not read the song library.')
-      const data = (await response.json()) as { songs: LibrarySong[] }
-      setSongs(data.songs)
-      if (data.songs.length > 0) setLibraryMessage(`${data.songs.length} songs in your library`)
-    } catch {
-      setLibraryMessage('Library backend is not running.')
-    }
-  }
-
-    const currentSong = currentIndex >= 0 ? queue[currentIndex] : null
-
-    async function playQueueFrom(index: number) {
-      playAt(index)
-    }
-
-    async function togglePlayback() {
-      const audio = audioRef.current
-      if (!audio) return
-      if (audio.paused) {
-        await audio.play()
-      } else {
-        audio.pause()
-      }
-    }
-
-    useEffect(() => {
-      const audio = audioRef.current
-      if (!audio || !currentSong) return
-      setPlaybackSeconds(0)
-      setPlaybackDuration(currentSong.duration_seconds)
-      void audio.play().catch(() => setIsPlaying(false))
-    }, [currentIndex, currentSong?.id])
-
-    useEffect(() => {
-      if (!currentSong) {
-        setLyrics(null)
-        return
-      }
-
-      setLyrics(null)
-      setIsLoadingLyrics(true)
-      void fetch(`http://127.0.0.1:8000/lyrics/${currentSong.id}`)
-        .then(async (response) => {
-          if (!response.ok) throw new Error('Lyrics unavailable')
-          return (await response.json()) as LyricsResult
-        })
-        .then(setLyrics)
-        .catch(() => setLyrics(null))
-        .finally(() => setIsLoadingLyrics(false))
-    }, [currentSong?.id])
-
-  const lyricLines = parseLyrics(lyrics?.synced_lyrics || '')
-  const activeLyricIndex = lyricLines.reduce(
-    (activeIndex, line, index) =>
-      line.time <= playbackSeconds ? index : activeIndex,
-    -1,
-  )
-
-  async function chooseAndScanFolder() {
-    if (!window.electronAPI) {
-      setLibraryMessage('Folder selection is available in the Electron app.')
-      return
-    }
-
-    const folder = await window.electronAPI.chooseMusicFolder()
-    if (!folder) return
-
-    setIsScanning(true)
-    setLibraryMessage('Scanning folder…')
-    try {
-      const response = await fetch('http://127.0.0.1:8000/library/scan', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ folder }),
-      })
-      if (!response.ok) {
-        const data = (await response.json()) as { detail?: string }
-        throw new Error(data.detail || 'Could not scan the folder.')
-      }
-      const data = (await response.json()) as { found: number; songs: LibrarySong[] }
-      setSongs(data.songs)
-      setLibraryMessage(`Scanned ${data.found} music files in the selected folder`)
-    } catch (cause) {
-      setLibraryMessage(cause instanceof Error ? cause.message : 'Could not scan the folder.')
-    } finally {
-      setIsScanning(false)
-    }
-  }
-
-  async function startProof() {
-    if (isStarting || audioProofStatus === 'running') return
-
-    setIsStarting(true)
+    isStartingRef.current = true
     setAudioProof('idle')
-
     try {
       const proof = await runCrossfadeProof()
       proofRef.current = proof
@@ -225,529 +66,380 @@ function App() {
         setAudioProof('running', Math.max(0, elapsed))
       }, 50)
     } catch (cause) {
-      const message = cause instanceof Error ? cause.message : 'Unable to start the Web Audio test.'
-      setAudioProof('failed', 0, message)
+      setAudioProof('failed', 0, cause instanceof Error ? cause.message : 'Unable to start the Web Audio test.')
     } finally {
-      setIsStarting(false)
+      isStartingRef.current = false
     }
   }
 
-  const progress = (elapsedSeconds / TEST_DURATION_SECONDS) * 100
+  function showArtist(name: string) {
+    setActiveArtist(name)
+    setView('artist')
+  }
+
+  const filteredTracks = tracks.filter((track) =>
+    `${track.title} ${track.artist}`.toLowerCase().includes(search.toLowerCase()),
+  )
 
   return (
-    <main className="min-h-screen px-6 py-10 sm:px-10">
-      <div className="mx-auto max-w-5xl">
-        <header className="flex items-center justify-between border-b border-white/10 pb-6">
-          <div className="flex items-center gap-3">
-            <div className="grid h-10 w-10 place-items-center rounded-xl bg-lime-300 text-xl font-black text-zinc-950">
-              ♪
-            </div>
-            <div>
-              <p className="font-semibold tracking-tight">Local Music</p>
-              <p className="text-xs text-zinc-500">A local-first music player</p>
-            </div>
+    <main className="app-shell">
+      <aside className="sidebar">
+        <button className="brand" onClick={() => setView('home')} aria-label="Groovy home">
+          <span className="brand-mark">♪</span> Groovy<span className="brand-dot">.</span>
+        </button>
+
+        <nav className="side-nav" aria-label="Main navigation">
+          <NavGroup title="Menu">
+            <NavItem icon="⌂" label="Explore" active={view === 'home'} onClick={() => setView('home')} />
+            <NavItem icon="◈" label="Genres" onClick={() => setView('home')} />
+            <NavItem icon="▣" label="Albums" onClick={() => setView('home')} />
+            <NavItem icon="♙" label="Artists" active={view === 'artist'} onClick={() => showArtist('Hannah Wants')} />
+            <NavItem icon="◉" label="Radio" onClick={() => setView('home')} />
+          </NavGroup>
+          <NavGroup title="Library">
+            <NavItem icon="◷" label="Recent" onClick={() => setView('folder')} />
+            <NavItem icon="▤" label="Albums" onClick={() => setView('folder')} />
+            <NavItem icon="♡" label="Favorites" onClick={() => setView('folder')} />
+            <NavItem icon="▰" label="Local" active={view === 'folder'} onClick={() => setView('folder')} />
+          </NavGroup>
+          <NavGroup title="Playlist">
+            <NavItem icon="＋" label="Create New" onClick={() => setView('folder')} />
+            <NavItem icon="♫" label="Design Flow" onClick={() => setView('folder')} />
+            <NavItem icon="♫" label="Best of 2020" onClick={() => setView('folder')} />
+            <NavItem icon="♫" label="Nirvana Jams" onClick={() => setView('folder')} />
+          </NavGroup>
+        </nav>
+
+        <button className="sidebar-now-playing" onClick={() => showArtist('Travis Scott')}>
+          <Cover initials="TS" color="cover-blue" small />
+          <span><strong>Goosebumps</strong><small>Travis Scott</small></span>
+          <span className="playing-bars" aria-label="Now playing"><i /><i /><i /></span>
+        </button>
+      </aside>
+
+      <section className="main-panel">
+        <header className="topbar">
+          <div className="top-tabs">
+            <button className={view === 'home' ? 'top-tab active' : 'top-tab'} onClick={() => setView('home')}>Music</button>
+            <button className="top-tab" onClick={() => setView('folder')}>Podcast</button>
+            <button className="top-tab" onClick={() => setView('folder')}>Live</button>
           </div>
-          <span className="rounded-full border border-white/10 px-3 py-1 text-xs text-zinc-400">
-            Desktop preview
-          </span>
+          <label className="search-box">
+            <span>⌕</span>
+            <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Type here to search" />
+            <kbd>⌘ K</kbd>
+          </label>
+          <div className="top-actions">
+            <button className="icon-button notification-button" aria-label="Notifications">♧<i /></button>
+            <button className="icon-button" aria-label="Settings">⚙</button>
+            <button className="profile-button"><span className="profile-avatar">D</span><span>Dave Cooper</span><b>⌄</b></button>
+          </div>
         </header>
 
-        <section className="grid gap-12 py-16 md:grid-cols-[1.05fr_0.95fr] md:items-center">
-          <div>
-            <p className="mb-4 text-sm font-medium uppercase tracking-[0.2em] text-lime-300">
-              First milestone
-            </p>
-            <h1 className="max-w-xl text-5xl font-semibold leading-[1.08] tracking-tight sm:text-6xl">
-              Your music.
-              <br />
-              <span className="text-zinc-500">Your desktop.</span>
-            </h1>
-            <p className="mt-6 max-w-lg text-base leading-7 text-zinc-400">
-              The desktop shell is ready. Before adding library features, verify that Web Audio can
-              play two tracks with a smooth, gapless crossfade.
-            </p>
-            <div className="mt-8 flex flex-wrap gap-3 text-xs text-zinc-400">
-              <span className="rounded-full bg-white/[0.06] px-3 py-2">Electron</span>
-              <span className="rounded-full bg-white/[0.06] px-3 py-2">React + TypeScript</span>
-              <span className="rounded-full bg-white/[0.06] px-3 py-2">Web Audio API</span>
-            </div>
-          </div>
-
-          <motion.section
-            initial={{ opacity: 0, y: 12 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.45 }}
-            aria-labelledby="audio-test-heading"
-            className="rounded-3xl border border-white/10 bg-white/[0.035] p-6 shadow-2xl shadow-black/20 sm:p-8"
-          >
-            <div className="flex items-start justify-between gap-4">
-              <div>
-                <p className="text-xs font-medium uppercase tracking-[0.16em] text-zinc-500">
-                  Audio validation
-                </p>
-                <h2 id="audio-test-heading" className="mt-2 text-2xl font-semibold">
-                  Two-song crossfade
-                </h2>
-              </div>
-              <span
-                role="status"
-                className={`mt-1 rounded-full px-3 py-1 text-xs font-medium ${
-                  audioProofStatus === 'passed'
-                    ? 'bg-lime-300/10 text-lime-300'
-                    : audioProofStatus === 'failed'
-                      ? 'bg-red-400/10 text-red-300'
-                      : audioProofStatus === 'running'
-                        ? 'bg-sky-300/10 text-sky-300'
-                        : 'bg-white/10 text-zinc-400'
-                }`}
-              >
-                {audioProofStatus === 'passed'
-                  ? 'Passed'
-                  : audioProofStatus === 'failed'
-                    ? 'Failed'
-                    : audioProofStatus === 'running'
-                      ? 'Playing'
-                      : 'Ready'}
-              </span>
-            </div>
-
-            <div className="my-8 space-y-3">
-              <Track label="Song 1 · 220 Hz test tone" color="bg-violet-300" />
-              <Track label="Song 2 · 330 Hz test tone" color="bg-lime-300" />
-            </div>
-
-            <div
-              className="h-1.5 overflow-hidden rounded-full bg-white/10"
-              role="progressbar"
-              aria-label="Audio test progress"
-              aria-valuenow={Math.round(elapsedSeconds * 10) / 10}
-              aria-valuemin={0}
-              aria-valuemax={TEST_DURATION_SECONDS}
-            >
-              <div
-                className="h-full rounded-full bg-lime-300 transition-[width] duration-100"
-                style={{ width: `${progress}%` }}
-              />
-            </div>
-            <div className="mt-2 flex justify-between text-xs tabular-nums text-zinc-500">
-              <span>{elapsedSeconds.toFixed(1)} sec</span>
-              <span>6 sec</span>
-            </div>
-
-            <div className="mt-6 rounded-2xl bg-black/20 p-4 text-sm leading-6 text-zinc-400">
-              Song 2 starts at 2.25 sec and fades in as Song 1 fades out. Both are generated tones;
-              no music files or network access are needed.
-            </div>
-            {error && <p className="mt-4 text-sm text-red-300">{error}</p>}
-
-            <button
-              type="button"
-              onClick={startProof}
-              disabled={isStarting || audioProofStatus === 'running'}
-              className="mt-6 w-full rounded-xl bg-lime-300 px-5 py-3.5 font-semibold text-zinc-950 transition hover:bg-lime-200 disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {isStarting
-                ? 'Starting audio…'
-                : audioProofStatus === 'running'
-                  ? 'Crossfade in progress…'
-                  : audioProofStatus === 'passed'
-                    ? 'Run the test again'
-                    : 'Run 6-second audio test'}
-            </button>
-          </motion.section>
-        </section>
-
-        <section className="mb-10 rounded-3xl border border-white/10 bg-white/[0.035] p-6 sm:p-8">
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <div>
-              <p className="text-xs font-medium uppercase tracking-[0.16em] text-zinc-500">
-                Local library
-              </p>
-              <h2 className="mt-2 text-2xl font-semibold">Folder scan and SQLite</h2>
-              <p className="mt-2 text-sm text-zinc-400">{libraryMessage}</p>
-            </div>
-            <button
-              type="button"
-              onClick={chooseAndScanFolder}
-              disabled={isScanning}
-              className="rounded-xl border border-white/15 px-4 py-3 text-sm font-semibold transition hover:bg-white/[0.06] disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {isScanning ? 'Scanning…' : 'Choose music folder'}
-            </button>
-          </div>
-
-          {songs.length > 0 && (
-            <div className="mt-6 grid max-h-56 gap-2 overflow-y-auto">
-              {songs.slice(0, 20).map((song) => (
-                <div
-                  key={song.id}
-                  className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-4 rounded-xl bg-black/20 px-4 py-3"
-                >
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setQueue([song])
-                      void playQueueFrom(0)
-                    }}
-                    className="min-w-0 text-left"
-                  >
-                    <p className="truncate text-sm font-medium">{song.title}</p>
-                    <p className="truncate text-xs text-zinc-500">{song.artist} · {song.album}</p>
-                  </button>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => addToQueue(song)}
-                      className="rounded-lg border border-white/10 px-2.5 py-1.5 text-xs text-zinc-400 hover:text-white"
-                    >
-                      Add
-                    </button>
-                    <span className="text-xs tabular-nums text-zinc-500">
-                      {formatDuration(song.duration_seconds)}
-                    </span>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-
-        <section className="mb-10 rounded-3xl border border-white/10 bg-white/[0.035] p-6 sm:p-8">
-          <audio
-            ref={audioRef}
-            src={currentSong ? `http://127.0.0.1:8000/audio/${currentSong.id}` : undefined}
-            onPlay={() => {
-              setIsPlaying(true)
-              startPlayHistory()
-            }}
-            onPause={() => {
-              setIsPlaying(false)
-              finishPlayHistory()
-            }}
-            onTimeUpdate={(event) => setPlaybackSeconds(event.currentTarget.currentTime)}
-            onLoadedMetadata={(event) => setPlaybackDuration(event.currentTarget.duration || currentSong?.duration_seconds || 0)}
-            onEnded={() => {
-              finishPlayHistory()
-              next()
-            }}
-          />
-
-          <div className="flex flex-wrap items-center justify-between gap-5">
-            <div className="min-w-0">
-              <p className="text-xs font-medium uppercase tracking-[0.16em] text-zinc-500">Now playing</p>
-              <p className="mt-2 truncate text-xl font-semibold">{currentSong?.title || 'Nothing queued'}</p>
-              <p className="mt-1 truncate text-sm text-zinc-500">{currentSong?.artist || 'Choose a song from your library'}</p>
-            </div>
-            <button
-              type="button"
-              onClick={clearQueue}
-              disabled={queue.length === 0}
-              className="text-xs text-zinc-500 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              Clear queue
-            </button>
-          </div>
-
-          <input
-            aria-label="Playback position"
-            type="range"
-            min="0"
-            max={playbackDuration || 1}
-            step="0.1"
-            value={Math.min(playbackSeconds, playbackDuration || 1)}
-            onChange={(event) => {
-              const seconds = Number(event.target.value)
-              if (audioRef.current) {
-                audioRef.current.currentTime = seconds
-                setPlaybackSeconds(seconds)
-              }
-            }}
-            className="mt-6 w-full accent-lime-300"
-          />
-          <div className="mt-2 flex justify-between text-xs tabular-nums text-zinc-500">
-            <span>{formatDuration(playbackSeconds)}</span>
-            <span>{formatDuration(playbackDuration)}</span>
-          </div>
-
-          <div className="mt-5 flex items-center justify-center gap-3">
-            <button type="button" onClick={previous} disabled={queue.length === 0} className="control-button" aria-label="Previous song">|‹</button>
-            <button type="button" onClick={togglePlayback} disabled={!currentSong} className="grid h-12 w-12 place-items-center rounded-full bg-lime-300 text-zinc-950" aria-label={isPlaying ? 'Pause' : 'Play'}>
-              {isPlaying ? 'Ⅱ' : '▶'}
-            </button>
-            <button type="button" onClick={next} disabled={queue.length === 0} className="control-button" aria-label="Next song">›|</button>
-          </div>
-          {historyMessage && <p role="status" className="mt-3 text-center text-xs text-amber-300">{historyMessage}</p>}
-
-          <div className="mt-6 border-t border-white/10 pt-5">
-            <div className="mb-3 flex items-center justify-between gap-4">
-              <p className="text-xs font-medium uppercase tracking-[0.16em] text-zinc-500">Synced lyrics</p>
-              {lyrics?.source && lyrics.source !== 'none' && (
-                <span className="text-xs text-zinc-600">
-                  {lyrics.source === 'local-lrc' ? 'Local .lrc' : 'LRCLIB'}
-                </span>
-              )}
-            </div>
-            {isLoadingLyrics ? (
-              <p className="py-6 text-center text-sm text-zinc-500">Loading lyrics…</p>
-            ) : lyricLines.length > 0 ? (
-              <div className="max-h-52 overflow-y-auto px-2 text-center">
-                {lyricLines.map((line, index) => (
-                  <button
-                    type="button"
-                    key={`${line.time}-${index}`}
-                    onClick={() => {
-                      if (audioRef.current) {
-                        audioRef.current.currentTime = line.time
-                        setPlaybackSeconds(line.time)
-                      }
-                    }}
-                    className={`block w-full py-1.5 transition ${index === activeLyricIndex ? 'text-base font-semibold text-lime-300' : 'text-sm text-zinc-500'}`}
-                  >
-                    {line.text}
-                  </button>
-                ))}
-              </div>
-            ) : lyrics?.plain_lyrics ? (
-              <p className="max-h-52 overflow-y-auto whitespace-pre-line text-center text-sm leading-7 text-zinc-400">
-                {lyrics.plain_lyrics}
-              </p>
-            ) : (
-              <p className="py-6 text-center text-sm text-zinc-500">
-                {currentSong ? 'No lyrics found for this song.' : 'Queue a song to view lyrics.'}
-              </p>
-            )}
-          </div>
-
-          {queue.length > 0 && (
-            <div className="mt-6 border-t border-white/10 pt-5">
-              <p className="mb-3 text-xs font-medium uppercase tracking-[0.16em] text-zinc-500">
-                Queue · {queue.length}
-              </p>
-              <div className="grid max-h-44 gap-2 overflow-y-auto">
-                {queue.map((song, index) => (
-                  <button
-                    type="button"
-                    key={`${song.id}-${index}`}
-                    onClick={() => void playQueueFrom(index)}
-                    className={`grid grid-cols-[auto_1fr] items-center gap-3 rounded-xl px-3 py-2 text-left ${index === currentIndex ? 'bg-lime-300/10 text-lime-300' : 'bg-black/20 text-zinc-300'}`}
-                  >
-                    <span className="text-xs tabular-nums">{index + 1}</span>
-                    <span className="truncate text-sm">{song.title}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-        </section>
-
-        <section className="mb-10 overflow-hidden rounded-3xl border border-white/10 bg-gradient-to-br from-violet-950/70 via-zinc-900 to-lime-950/50 p-6 sm:p-8">
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <div>
-              <p className="text-xs font-medium uppercase tracking-[0.18em] text-lime-300">Your listening year</p>
-              <h2 className="mt-2 text-3xl font-semibold">Year Wrapped</h2>
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                aria-label="Previous year"
-                onClick={() => {
-                  setWrappedYear((year) => year - 1)
-                  setWrappedSlide(0)
-                }}
-                className="control-button"
-              >
-                ‹
-              </button>
-              <span className="min-w-12 text-center text-sm font-medium">{wrappedYear}</span>
-              <button
-                type="button"
-                aria-label="Next year"
-                disabled={wrappedYear >= new Date().getFullYear()}
-                onClick={() => {
-                  setWrappedYear((year) => Math.min(year + 1, new Date().getFullYear()))
-                  setWrappedSlide(0)
-                }}
-                className="control-button"
-              >
-                ›
-              </button>
-            </div>
-          </div>
-
-          {isLoadingWrapped ? (
-            <p className="py-16 text-center text-sm text-zinc-400">Gathering your listening stats…</p>
-          ) : !wrappedStats || wrappedStats.total_plays === 0 ? (
-            <div className="py-12 text-center">
-              <p className="text-lg font-medium">Your year is just getting started.</p>
-              <p className="mt-2 text-sm text-zinc-400">Play music and your top tracks, artists, minutes, and genres will show up here.</p>
-            </div>
+        <div className="content-scroll">
+          {view === 'home' ? (
+            <HomeView onArtistClick={showArtist} filteredTracks={filteredTracks} />
           ) : (
-            <>
-              <div className="relative mt-8 min-h-64">
-                <AnimatePresence mode="wait">
-                  <motion.div
-                    key={`${wrappedYear}-${wrappedSlide}`}
-                    initial={{ opacity: 0, x: 24 }}
-                    animate={{ opacity: 1, x: 0 }}
-                    exit={{ opacity: 0, x: -24 }}
-                    transition={{ duration: 0.25 }}
-                    className="flex min-h-64 flex-col justify-center"
-                  >
-                    {wrappedSlide === 0 && (
-                      <div>
-                        <p className="text-sm text-zinc-400">In {wrappedYear}, you played music</p>
-                        <p className="mt-2 text-6xl font-bold tracking-tight text-lime-300">{wrappedStats.total_plays.toLocaleString()}</p>
-                        <p className="mt-2 text-xl">times</p>
-                        <p className="mt-6 text-sm text-zinc-400">That adds up to {wrappedStats.total_minutes.toLocaleString()} minutes of listening.</p>
-                      </div>
-                    )}
-                    {wrappedSlide === 1 && (
-                      <WrappedList title="Your most-played songs" rows={wrappedStats.top_songs.map((item) => ({
-                        title: item.title,
-                        subtitle: item.artist,
-                        plays: item.plays,
-                      }))} />
-                    )}
-                    {wrappedSlide === 2 && (
-                      <WrappedList title="Artists in heavy rotation" rows={wrappedStats.top_artists.map((item) => ({
-                        title: item.artist,
-                        subtitle: 'artist',
-                        plays: item.plays,
-                      }))} />
-                    )}
-                    {wrappedSlide === 3 && (
-                      <WrappedList title="Your top genres" rows={wrappedStats.top_genres.map((item) => ({
-                        title: item.genre,
-                        subtitle: 'genre',
-                        plays: item.plays,
-                      }))} />
-                    )}
-                  </motion.div>
-                </AnimatePresence>
-              </div>
-              <div className="mt-4 flex items-center justify-between border-t border-white/10 pt-4">
-                <button
-                  type="button"
-                  onClick={() => setWrappedSlide((slide) => (slide + 3) % 4)}
-                  className="text-sm text-zinc-400 hover:text-white"
-                >
-                  Previous
-                </button>
-                <span className="text-xs tabular-nums text-zinc-500">{wrappedSlide + 1} / 4</span>
-                <button
-                  type="button"
-                  onClick={() => setWrappedSlide((slide) => (slide + 1) % 4)}
-                  className="text-sm font-medium text-lime-300 hover:text-lime-200"
-                >
-                  Next
-                </button>
-              </div>
-            </>
+            <CollectionView
+              artistName={view === 'artist' ? activeArtist : 'Your Local Library'}
+              isFolder={view === 'folder'}
+              onArtistClick={showArtist}
+            />
           )}
-        </section>
+        </div>
 
-        <footer className="border-t border-white/10 py-5 text-xs text-zinc-600">
-          Stage 5 of 8 · Year Wrapped
-        </footer>
-      </div>
+        <PlayerBar
+          audioProofStatus={audioProofStatus}
+          elapsedSeconds={elapsedSeconds}
+          error={error}
+          onRunTest={startAudioTest}
+        />
+      </section>
     </main>
   )
 }
 
-function Track({ label, color }: { label: string; color: string }) {
-  return (
-    <div className="flex items-center gap-3 rounded-xl bg-black/20 px-4 py-3">
-      <span className={`h-2.5 w-2.5 rounded-full ${color}`} />
-      <span className="text-sm text-zinc-300">{label}</span>
-    </div>
-  )
-}
-
-function WrappedList({
-  title,
-  rows,
+function HomeView({
+  onArtistClick,
+  filteredTracks,
 }: {
-  title: string
-  rows: { title: string; subtitle: string; plays: number }[]
+  onArtistClick: (artist: string) => void
+  filteredTracks: typeof tracks
 }) {
   return (
-    <div>
-      <h3 className="mb-5 text-2xl font-semibold">{title}</h3>
-      {rows.length > 0 ? (
-        <ol className="grid gap-2">
-          {rows.map((row, index) => (
-            <li
-              key={`${row.title}-${index}`}
-              className="grid grid-cols-[2rem_minmax(0,1fr)_auto] items-center gap-3 rounded-xl bg-black/20 px-4 py-3"
-            >
-              <span className="text-sm font-semibold text-lime-300">{index + 1}</span>
-              <span className="min-w-0">
-                <span className="block truncate text-sm font-medium">{row.title}</span>
-                <span className="block truncate text-xs text-zinc-500">{row.subtitle}</span>
-              </span>
-              <span className="text-xs tabular-nums text-zinc-400">{row.plays} plays</span>
-            </li>
-          ))}
-        </ol>
-      ) : (
-        <p className="text-sm text-zinc-400">No listening data for this list yet.</p>
-      )}
-    </div>
+    <motion.div className="dashboard home-dashboard" key="home" initial={{ opacity: 0, y: 7 }} animate={{ opacity: 1, y: 0 }}>
+      <section className="hero">
+        <div className="hero-copy">
+          <span className="eyebrow"><i /> Trending new hits</span>
+          <h1>In My Feelings</h1>
+          <div className="hero-meta"><button onClick={() => onArtistClick('Camila Cabello')}>Camila Cabello</button><span>63 Million Plays</span></div>
+          <div className="hero-actions">
+            <button className="primary-button">Listen Now <span>▶</span></button>
+            <button className="round-button" aria-label="Add to favorites">♡</button>
+          </div>
+          <div className="hero-dots"><i className="selected" /><i /><i /><i /></div>
+        </div>
+        <div className="hero-portrait" aria-hidden="true">
+          <div className="portrait-halo" />
+          <div className="portrait-silhouette"><span /></div>
+          <div className="portrait-shade" />
+        </div>
+        <div className="hero-edge-controls"><span>⋮</span><span>⌄</span><span>⌃</span></div>
+      </section>
+
+      <section className="home-content-grid">
+        <div className="home-left-column">
+          <Panel title="Top Artists" action="See all">
+            <div className="artist-strip">
+              {artists.map((artist) => (
+                <button className="artist-card" key={artist.name} onClick={() => onArtistClick(artist.name)}>
+                  <Cover initials={artist.initials} color={artist.color} />
+                  <strong>{artist.name}</strong><small>{artist.plays}</small>
+                </button>
+              ))}
+            </div>
+          </Panel>
+          <div className="home-bottom-grid">
+            <Panel title="Genres" action="See all">
+              <div className="genre-grid">
+                {[
+                  ['Dance', 'Beat', 'genre-blue'], ['Electro', 'Pop', 'genre-sand'],
+                  ['Alternative', 'Indie', 'genre-orange'], ['Hip', 'Hop', 'genre-teal'],
+                  ['Classical', 'Period', 'genre-rose'], ['Hip Hop', 'Rap', 'genre-violet'],
+                ].map(([first, second, color]) => (
+                  <button className={`genre-tile ${color}`} key={`${first}-${second}`}><span>{first}</span><b>{second}</b></button>
+                ))}
+              </div>
+            </Panel>
+            <Panel title="Top Charts" action="See all">
+              <div className="chart-list">
+                {filteredTracks.map((track, index) => (
+                  <div className="chart-row" key={track.title}>
+                    <span className="rank">{String(index + 1).padStart(2, '0')}</span>
+                    <Cover initials={track.initials} color={track.color} small />
+                    <span className="chart-track"><strong>{track.title}</strong><small>{track.artist}</small></span>
+                    <small className="track-duration">{track.length}</small>
+                    <button className="tiny-play" aria-label={`Play ${track.title}`}>▶</button>
+                    <button className="row-more" aria-label={`More about ${track.title}`}>•••</button>
+                  </div>
+                ))}
+                {filteredTracks.length === 0 && <p className="empty-search">No matching tracks</p>}
+              </div>
+            </Panel>
+          </div>
+        </div>
+        <aside className="featured-player">
+          <div className="panel-heading"><h2>Player</h2><button className="subtle-icon" aria-label="More player options">♫</button></div>
+          <Cover initials="BE" color="cover-purple" large />
+          <div className="featured-track-title">Butterfly Effect</div>
+          <button className="featured-artist" onClick={() => onArtistClick('Travis Scott')}>Travis Scott</button>
+          <span className="album-year">Birds in the Trap Sing McKnight · 2020</span>
+          <div className="scrubber"><span>2:45</span><div><i /></div><span>1:02</span></div>
+          <div className="featured-controls">
+            <button aria-label="Shuffle">⤨</button><button aria-label="Previous">◀◀</button>
+            <button className="play-large" aria-label="Play">▶</button>
+            <button aria-label="Next">▶▶</button><button aria-label="Repeat">⤻</button>
+          </div>
+          <button className="lyrics-link">⌄ <span>Lyrics</span></button>
+        </aside>
+      </section>
+    </motion.div>
   )
 }
 
-interface LibrarySong {
-  id: number
-  path: string
+function CollectionView({
+  artistName,
+  isFolder,
+  onArtistClick,
+}: {
+  artistName: string
+  isFolder: boolean
+  onArtistClick: (artist: string) => void
+}) {
+  return (
+    <motion.div className="dashboard collection-dashboard" key={`${artistName}-${isFolder}`} initial={{ opacity: 0, y: 7 }} animate={{ opacity: 1, y: 0 }}>
+      <section className="collection-hero">
+        <div className="collection-copy">
+          <span className="eyebrow"><i /> {isFolder ? 'Your music collection' : 'Trending new hits'}</span>
+          <h1>{isFolder ? 'Your Library' : 'In For The Kill'}</h1>
+          <button className="collection-artist" onClick={() => onArtistClick(isFolder ? 'Hannah Wants' : artistName)}>
+            {isFolder ? 'Local folder · 128 tracks' : artistName}
+          </button>
+          <div className="collection-meta"><span>▶ &nbsp;171.1M plays</span></div>
+          <div className="collection-actions"><button className="play-inline" aria-label="Play collection">▶</button><button aria-label="Favorite collection">♡</button></div>
+        </div>
+        <div className="collection-portrait" aria-hidden="true">
+          <div className="collection-light" />
+          <div className="collection-face"><span /></div>
+          <div className="collection-fade" />
+        </div>
+      </section>
+
+      <section className="collection-grid">
+        <Panel title="Trending Charts" action="See all" className="trending-panel">
+          <div className="release-strip">
+            {[
+              ['Beginnings', 'Don Wesch', 'BW', 'cover-sand'],
+              ['Rob Dylan', 'The Times', 'RD', 'cover-rose'],
+              ['Sailor Dance', 'Sailor Dance', 'SD', 'cover-blue'],
+              ['Starboy', 'The Weeknd', 'SB', 'cover-orange'],
+              ['Spectrum', 'Wolfchild', 'SP', 'cover-teal'],
+              ['Tiger Blossom', 'DJ 77', 'TB', 'cover-violet'],
+              ['The Goat', 'Polo G', 'G', 'cover-red'],
+            ].map(([title, artist, initials, color]) => (
+              <button className="release-card" key={title} onClick={() => onArtistClick(artist)}>
+                <Cover initials={initials} color={color} />
+                <strong>{title}</strong><small>{artist}</small>
+              </button>
+            ))}
+          </div>
+        </Panel>
+        <Panel title="New releases" action="See all" className="new-releases-panel">
+          <div className="release-list">
+            {releases.map((release, index) => (
+              <button className="release-row" key={release.title} onClick={() => onArtistClick(release.artist)}>
+                <Cover initials={release.initials} color={release.color} small />
+                <span className="release-info"><strong>{release.title}</strong><small>{release.artist}</small></span>
+                <small className="release-plays">{(3.2 - index * 0.31).toFixed(2)}M</small>
+                <span className="release-heart">♡</span>
+              </button>
+            ))}
+          </div>
+        </Panel>
+        <Panel title="Top Charts" action="See all" className="top-charts-panel">
+          <div className="ranked-albums">
+            {[
+              ['Starboy', 'The Weeknd', 'SB', 'cover-orange', '1'],
+              ['The Goat', 'Polo G', 'G', 'cover-rose', '2'],
+              ['Privacy', 'Cardi B', 'P', 'cover-blue', '3'],
+            ].map(([title, artist, initials, color, rank]) => (
+              <button className="ranked-album" key={title} onClick={() => onArtistClick(artist)}>
+                <strong className="big-rank">{rank}<sup>↗</sup></strong>
+                <Cover initials={initials} color={color} />
+                <span><b>{title}</b><small>{artist}</small><i>★★★★★</i></span>
+              </button>
+            ))}
+          </div>
+        </Panel>
+        <Panel title="Trending Charts" action="See all" className="track-chart-panel">
+          <div className="collection-track-list">
+            {[
+              ['Spectrum', 'Wolfchild', 'House', '02:45', 'SP', 'cover-teal'],
+              ['Bicon', 'Enrico', 'Pop', '02:15', 'B', 'cover-blue'],
+              ['Folk', 'Royal Gums', 'Indie', '03:05', 'F', 'cover-sand'],
+              ['Hajime', 'Miyagi', 'Pop', '02:50', 'H', 'cover-violet'],
+              ['The Smiths', 'The Queen Is Dead', 'Rock', '02:40', 'S', 'cover-rose'],
+            ].map(([title, artist, genre, duration, initials, color], index) => (
+              <div className="collection-track-row" key={title}>
+                <span className="rank">{String(index + 1).padStart(2, '0')}</span>
+                <Cover initials={initials} color={color} small />
+                <span className="collection-track-info"><strong>{title}</strong><small>{artist}</small></span>
+                <small className="track-genre">{genre}</small>
+                <small className="track-duration">{duration}</small>
+                <button className="row-play" aria-label={`Play ${title}`}>▶</button>
+                <button className="row-more" aria-label={`More about ${title}`}>♡</button>
+              </div>
+            ))}
+          </div>
+        </Panel>
+      </section>
+    </motion.div>
+  )
+}
+
+function PlayerBar({
+  audioProofStatus,
+  elapsedSeconds,
+  error,
+  onRunTest,
+}: {
+  audioProofStatus: 'idle' | 'running' | 'passed' | 'failed'
+  elapsedSeconds: number
+  error: string | null
+  onRunTest: () => void
+}) {
+  return (
+    <footer className="bottom-player">
+      <div className="bottom-track">
+        <Cover initials="BE" color="cover-purple" small />
+        <span><strong>Butterfly Effect</strong><small>Travis Scott</small></span>
+        <button className="bottom-heart" aria-label="Like track">♡</button>
+      </div>
+      <div className="playback-center">
+        <div className="playback-buttons">
+          <button aria-label="Shuffle">⤨</button><button aria-label="Previous">◀◀</button>
+          <button className="bottom-play" aria-label="Play">▶</button>
+          <button aria-label="Next">▶▶</button><button aria-label="Repeat">⤻</button>
+        </div>
+        <div className="bottom-timeline"><small>2:45</small><div className="scrubber-line"><i /></div><small>1:02</small></div>
+      </div>
+      <div className="player-tools">
+        {error && <span className="audio-error" title={error}>Audio error</span>}
+        <button
+          className={`audio-test-button ${audioProofStatus}`}
+          onClick={onRunTest}
+          disabled={audioProofStatus === 'running'}
+          title={error ?? 'Run the six-second Web Audio crossfade test'}
+        >
+          <span>{audioProofStatus === 'running' ? `${elapsedSeconds.toFixed(0)}s` : '6s'}</span>
+          {audioProofStatus === 'running' ? 'Testing' : audioProofStatus === 'passed' ? 'Audio passed' : audioProofStatus === 'failed' ? 'Retry audio test' : 'Audio test'}
+        </button>
+        <button aria-label="Lyrics">▤</button><button aria-label="Queue">☷</button><span className="volume-icon">◖</span>
+        <div className="volume-line"><i /></div>
+      </div>
+    </footer>
+  )
+}
+
+function Panel({
+  title,
+  action,
+  className = '',
+  children,
+}: {
   title: string
-  artist: string
-  album: string
-  duration_seconds: number
+  action?: string
+  className?: string
+  children: React.ReactNode
+}) {
+  return (
+    <section className={`panel ${className}`}>
+      <div className="panel-heading"><h2>{title}</h2>{action && <button className="panel-action">{action}</button>}</div>
+      {children}
+    </section>
+  )
 }
 
-interface WrappedStats {
-  year: number
-  total_plays: number
-  total_minutes: number
-  top_songs: { id: number; title: string; artist: string; plays: number }[]
-  top_artists: { artist: string; plays: number }[]
-  top_genres: { genre: string; plays: number }[]
+function NavGroup({ title, children }: { title: string; children: React.ReactNode }) {
+  return <div className="nav-group"><h2>{title}</h2>{children}</div>
 }
 
-interface LyricsResult {
-  synced_lyrics: string | null
-  plain_lyrics: string | null
-  source: string
+function NavItem({
+  icon,
+  label,
+  active = false,
+  onClick,
+}: {
+  icon: string
+  label: string
+  active?: boolean
+  onClick: () => void
+}) {
+  return <button className={`nav-item ${active ? 'active' : ''}`} onClick={onClick}><span>{icon}</span>{label}</button>
 }
 
-interface LyricLine {
-  time: number
-  text: string
-}
-
-function parseLyrics(content: string): LyricLine[] {
-  const timestamp = /^\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?\](.*)$/
-
-  return content
-    .split(/\r?\n/)
-    .map((line) => {
-      const match = line.match(timestamp)
-      if (!match) return null
-      const minutes = Number(match[1])
-      const seconds = Number(match[2])
-      const fraction = Number((match[3] || '0').padEnd(3, '0'))
-      const text = match[4].trim()
-      if (!text) return null
-      return { time: minutes * 60 + seconds + fraction / 1000, text }
-    })
-    .filter((line): line is LyricLine => line !== null)
-    .sort((a, b) => a.time - b.time)
-}
-
-function formatDuration(seconds: number) {
-  const rounded = Math.max(0, Math.round(seconds))
-  const minutes = Math.floor(rounded / 60)
-  return `${minutes}:${String(rounded % 60).padStart(2, '0')}`
+function Cover({
+  initials,
+  color,
+  small = false,
+  large = false,
+}: {
+  initials: string
+  color: string
+  small?: boolean
+  large?: boolean
+}) {
+  return <span className={`cover ${color} ${small ? 'cover-small' : ''} ${large ? 'cover-large' : ''}`} aria-hidden="true"><b>{initials}</b><i /></span>
 }
 
 export default App
