@@ -4,6 +4,8 @@ const { spawn } = require('node:child_process')
 const http = require('node:http')
 const path = require('node:path')
 
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required')
+
 let backendProcess = null
 let backendShutdownToken = null
 let backendReady = false

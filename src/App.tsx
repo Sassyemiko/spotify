@@ -1,10 +1,8 @@
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent, type SyntheticEvent } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { AudioDeckController } from './audio/AudioDeckController'
-import { runCrossfadeProof, type CrossfadeProof } from './audio/runCrossfadeProof'
 import { peekNextIndex, usePlayerStore, type RepeatMode, type QueueSong } from './store/player'
 
-const TEST_DURATION_SECONDS = 6
 const coverColors = ['cover-blue', 'cover-rose', 'cover-teal', 'cover-orange', 'cover-sand', 'cover-violet']
 const genreColors = ['genre-blue', 'genre-sand', 'genre-orange', 'genre-teal', 'genre-rose', 'genre-violet']
 
@@ -94,6 +92,65 @@ interface MusicFolderSettings {
 }
 
 const MUSIC_FOLDER_SETTINGS_KEY = 'groovy.music-folders'
+const PLAYBACK_STATE_KEY = 'groovy.playback-state'
+
+interface SavedPlaybackState {
+  queue: QueueSong[]
+  currentIndex: number
+  positionSeconds: number
+  wasPlaying: boolean
+  lastSong: QueueSong | null
+}
+
+interface PendingPlaybackRestore {
+  songId: number
+  positionSeconds: number
+  wasPlaying: boolean
+}
+
+function isQueueSong(value: unknown): value is QueueSong {
+  if (!value || typeof value !== 'object') return false
+  const song = value as Record<string, unknown>
+  return typeof song.id === 'number'
+    && Number.isInteger(song.id)
+    && typeof song.path === 'string'
+    && typeof song.title === 'string'
+    && typeof song.artist === 'string'
+    && typeof song.album === 'string'
+    && typeof song.duration_seconds === 'number'
+    && Number.isFinite(song.duration_seconds)
+}
+
+function readSavedPlaybackState(): SavedPlaybackState | null {
+  const serialized = window.localStorage.getItem(PLAYBACK_STATE_KEY)
+  if (!serialized) return null
+
+  const value: unknown = JSON.parse(serialized)
+  if (!value || typeof value !== 'object') return null
+  const saved = value as Record<string, unknown>
+  if (
+    !Array.isArray(saved.queue)
+    || !saved.queue.every(isQueueSong)
+    || !Number.isInteger(saved.currentIndex)
+    || (saved.currentIndex as number) < -1
+    || (saved.currentIndex as number) >= saved.queue.length && saved.queue.length > 0
+    || typeof saved.positionSeconds !== 'number'
+    || !Number.isFinite(saved.positionSeconds)
+    || saved.positionSeconds < 0
+    || typeof saved.wasPlaying !== 'boolean'
+    || saved.lastSong !== null && !isQueueSong(saved.lastSong)
+  ) {
+    return null
+  }
+
+  return {
+    queue: saved.queue,
+    currentIndex: saved.currentIndex as number,
+    positionSeconds: saved.positionSeconds,
+    wasPlaying: saved.wasPlaying,
+    lastSong: saved.lastSong,
+  }
+}
 
 function isStringArray(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((item) => typeof item === 'string')
@@ -146,6 +203,7 @@ function App() {
   const [historyMessage, setHistoryMessage] = useState('')
   const [playbackSeconds, setPlaybackSeconds] = useState(0)
   const [playbackDuration, setPlaybackDuration] = useState(0)
+  const [isPlaybackRestored, setIsPlaybackRestored] = useState(false)
   const [volume, setVolume] = useState(0.65)
   const [lyrics, setLyrics] = useState<LyricsResult | null>(null)
   const [isLoadingLyrics, setIsLoadingLyrics] = useState(false)
@@ -174,11 +232,14 @@ function App() {
   const audioControllerRef = useRef<AudioDeckController | null>(null)
   const failedPlaybackSongIdsRef = useRef(new Set<number>())
   const playSessionRef = useRef<{ startedAt: number; playId: Promise<number | null> } | null>(null)
+  const lastPlayedSongRef = useRef<QueueSong | null>(null)
+  const playbackSecondsRef = useRef(0)
+  const lastPlaybackSaveAtRef = useRef(0)
+  const pendingPlaybackRestoreRef = useRef<PendingPlaybackRestore | null>(null)
+  const isPlaybackRestoredRef = useRef(false)
+  const isAppUnloadingRef = useRef(false)
+  const storageErrorShownRef = useRef(false)
   const {
-    audioProofStatus,
-    elapsedSeconds,
-    error,
-    setAudioProof,
     queue,
     currentIndex,
     isPlaying,
@@ -196,9 +257,6 @@ function App() {
     previous,
     setIsPlaying,
   } = usePlayerStore()
-  const isStartingRef = useRef(false)
-  const proofRef = useRef<CrossfadeProof | null>(null)
-  const timerRef = useRef<number | null>(null)
   const currentSong = currentIndex >= 0 ? queue[currentIndex] : null
 
   function getAudioController(): AudioDeckController | null {
@@ -222,6 +280,73 @@ function App() {
 
   function getSongAudioUrl(song: QueueSong): string {
     return `http://127.0.0.1:8000/audio/${song.id}`
+  }
+
+  function persistPlaybackState(force = false) {
+    if (!isPlaybackRestoredRef.current || pendingPlaybackRestoreRef.current) return
+    const now = Date.now()
+    if (!force && now - lastPlaybackSaveAtRef.current < 1000) return
+
+    const player = usePlayerStore.getState()
+    const activeSong = player.queue[player.currentIndex] ?? null
+    const lastSong = activeSong ?? lastPlayedSongRef.current
+    if (!lastSong) return
+
+    const audio = getActiveAudio()
+    const audioMatchesSong = Boolean(
+      activeSong && audio?.getAttribute('src') === getSongAudioUrl(activeSong),
+    )
+    const positionSeconds = activeSong
+      ? audioMatchesSong && audio && Number.isFinite(audio.currentTime)
+        ? audio.currentTime
+        : audioMatchesSong ? playbackSecondsRef.current : 0
+      : playbackSecondsRef.current
+    const saved: SavedPlaybackState = {
+      queue: player.queue,
+      currentIndex: activeSong ? player.currentIndex : -1,
+      positionSeconds: Math.max(0, positionSeconds),
+      wasPlaying: Boolean(activeSong && player.isPlaying),
+      lastSong,
+    }
+
+    try {
+      window.localStorage.setItem(PLAYBACK_STATE_KEY, JSON.stringify(saved))
+      lastPlaybackSaveAtRef.current = now
+      storageErrorShownRef.current = false
+    } catch {
+      if (!storageErrorShownRef.current) {
+        setHistoryMessage('Playback position could not be saved in this app profile.')
+        storageErrorShownRef.current = true
+      }
+    }
+  }
+
+  function restorePendingPlayback(audio: HTMLAudioElement, song: QueueSong): boolean {
+    const pending = pendingPlaybackRestoreRef.current
+    if (!pending || pending.songId !== song.id) return false
+
+    const duration = audio.duration
+    const restoredSeconds = Number.isFinite(duration) && duration > 0
+      ? Math.min(pending.positionSeconds, duration)
+      : pending.positionSeconds
+    audio.currentTime = restoredSeconds
+    playbackSecondsRef.current = restoredSeconds
+    setPlaybackSeconds(restoredSeconds)
+    if (Number.isFinite(duration) && duration > 0) setPlaybackDuration(duration)
+    pendingPlaybackRestoreRef.current = null
+
+    if (pending.wasPlaying) {
+      const controller = audioControllerRef.current
+      void (controller ? controller.playActive() : audio.play()).catch((cause) => {
+        handlePlaybackStartFailure(song, audio, cause)
+      })
+    } else {
+      audioControllerRef.current?.pause()
+      audio.pause()
+      setIsPlaying(false)
+    }
+    persistPlaybackState(true)
+    return true
   }
 
   async function loadPlaylists(): Promise<void> {
@@ -259,8 +384,63 @@ function App() {
     let cancelled = false
 
     async function initializeLibrary() {
-      await loadLibrarySongs()
+      const songs = await loadLibrarySongs()
       if (cancelled) return
+
+      try {
+        const saved = readSavedPlaybackState()
+        if (saved) {
+          const byId = new Map(songs?.map((song) => [song.id, song]) ?? [])
+          const byPath = new Map(songs?.map((song) => [song.path.toLowerCase(), song]) ?? [])
+          const restoredEntries = saved.queue
+            .map((song, originalIndex) => ({
+              song: byId.get(song.id) ?? byPath.get(song.path.toLowerCase()),
+              originalIndex,
+            }))
+            .filter((entry): entry is { song: LibrarySong; originalIndex: number } => Boolean(entry.song))
+          let restoredQueue: QueueSong[] = restoredEntries.map((entry) => entry.song)
+          let restoredIndex = restoredEntries.findIndex((entry) => entry.originalIndex === saved.currentIndex)
+          const savedLastSong = saved.lastSong
+            ? byId.get(saved.lastSong.id) ?? byPath.get(saved.lastSong.path.toLowerCase()) ?? saved.lastSong
+            : null
+          let restoredSeconds = saved.positionSeconds
+          let shouldResume = saved.wasPlaying
+
+          if (restoredIndex < 0 && savedLastSong) {
+            const hadCurrentTrack = saved.currentIndex >= 0
+            restoredQueue = [savedLastSong]
+            restoredIndex = 0
+            restoredSeconds = hadCurrentTrack ? 0 : saved.positionSeconds
+            shouldResume = false
+          } else if (restoredIndex < 0 && restoredQueue.length > 0) {
+            restoredIndex = 0
+            restoredSeconds = 0
+            shouldResume = false
+          }
+
+          if (restoredIndex >= 0) {
+            const restoredSong = restoredQueue[restoredIndex]
+            lastPlayedSongRef.current = restoredSong
+            playbackSecondsRef.current = restoredSeconds
+            setPlaybackSeconds(restoredSeconds)
+            pendingPlaybackRestoreRef.current = {
+              songId: restoredSong.id,
+              positionSeconds: restoredSeconds,
+              wasPlaying: shouldResume,
+            }
+            setQueue(restoredQueue)
+            playAt(restoredIndex)
+          } else if (savedLastSong) {
+            lastPlayedSongRef.current = savedLastSong
+            setQueue([savedLastSong])
+            playAt(0)
+          }
+        }
+      } catch {
+        setHistoryMessage('The last playback session could not be restored.')
+      }
+      isPlaybackRestoredRef.current = true
+      setIsPlaybackRestored(true)
 
       for (const folder of musicFolderSettings.folders) {
         if (cancelled) return
@@ -283,13 +463,32 @@ function App() {
     return () => {
       cancelled = true
       finishPlayHistory()
-      if (timerRef.current !== null) window.clearInterval(timerRef.current)
-      proofRef.current?.stop()
       audioControllerRef.current?.dispose()
     }
   }, [])
 
   useEffect(() => {
+    function saveBeforeUnload() {
+      isAppUnloadingRef.current = true
+      persistPlaybackState(true)
+    }
+
+    window.addEventListener('beforeunload', saveBeforeUnload)
+    window.addEventListener('pagehide', saveBeforeUnload)
+    return () => {
+      window.removeEventListener('beforeunload', saveBeforeUnload)
+      window.removeEventListener('pagehide', saveBeforeUnload)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!isPlaybackRestored || isAppUnloadingRef.current) return
+    if (currentSong) lastPlayedSongRef.current = currentSong
+    persistPlaybackState(true)
+  }, [isPlaybackRestored, queue, currentIndex, currentSong?.id, isPlaying])
+
+  useEffect(() => {
+    if (!isPlaybackRestored) return
     if (!currentSong) {
       audioControllerRef.current?.pause()
       audioRef.current?.pause()
@@ -310,7 +509,9 @@ function App() {
     const upcomingIndex = peekNextIndex(usePlayerStore.getState())
     const nextSong = upcomingIndex >= 0 ? queue[upcomingIndex] : null
     controller?.preloadNext(nextSong && nextSong.id !== currentSong.id ? getSongAudioUrl(nextSong) : null)
-    setPlaybackSeconds(sourceChanged ? 0 : audio.currentTime)
+    const currentSeconds = sourceChanged ? 0 : audio.currentTime
+    playbackSecondsRef.current = Number.isFinite(currentSeconds) ? currentSeconds : 0
+    setPlaybackSeconds(playbackSecondsRef.current)
     const mediaDuration = audio.duration
     const songDuration = currentSong.duration_seconds
     setPlaybackDuration(
@@ -318,10 +519,23 @@ function App() {
         ? mediaDuration
         : Number.isFinite(songDuration) && songDuration > 0 ? songDuration : 0,
     )
+
+    const pendingRestore = pendingPlaybackRestoreRef.current
+    if (pendingRestore?.songId === currentSong.id) {
+      if (audio.readyState >= HTMLMediaElement.HAVE_METADATA) {
+        restorePendingPlayback(audio, currentSong)
+      } else {
+        const onMetadata = () => restorePendingPlayback(audio, currentSong)
+        audio.addEventListener('loadedmetadata', onMetadata, { once: true })
+        return () => audio.removeEventListener('loadedmetadata', onMetadata)
+      }
+      return
+    }
+
     void (controller ? controller.playActive() : audio.play()).catch((cause) => {
       handlePlaybackStartFailure(currentSong, audio, cause)
     })
-  }, [currentIndex, currentSong?.id, setIsPlaying])
+  }, [currentIndex, currentSong?.id, isPlaybackRestored, setIsPlaying])
 
   useEffect(() => {
     if (!currentSong) return
@@ -587,7 +801,10 @@ function App() {
     const audio = event.currentTarget
     const controller = audioControllerRef.current
     if (controller && !controller.isActive(audio)) return
-    if (Number.isFinite(audio.currentTime)) setPlaybackSeconds(audio.currentTime)
+    if (!Number.isFinite(audio.currentTime)) return
+    playbackSecondsRef.current = audio.currentTime
+    setPlaybackSeconds(audio.currentTime)
+    persistPlaybackState()
   }
 
   async function generateAIPlaylist(event: FormEvent<HTMLFormElement>) {
@@ -680,35 +897,6 @@ function App() {
       setBlendError(cause instanceof Error ? cause.message : 'This is not a valid taste profile.')
     } finally {
       event.target.value = ''
-    }
-  }
-
-  async function startAudioTest() {
-    if (isStartingRef.current || audioProofStatus === 'running') return
-
-    isStartingRef.current = true
-    setAudioProof('idle')
-    try {
-      const proof = await runCrossfadeProof()
-      proofRef.current = proof
-      setAudioProof('running')
-
-      timerRef.current = window.setInterval(() => {
-        const elapsed = Math.min(proof.context.currentTime - proof.startedAt, TEST_DURATION_SECONDS)
-        if (elapsed >= TEST_DURATION_SECONDS) {
-          if (timerRef.current !== null) window.clearInterval(timerRef.current)
-          timerRef.current = null
-          proofRef.current = null
-          void proof.context.close()
-          setAudioProof('passed', TEST_DURATION_SECONDS)
-          return
-        }
-        setAudioProof('running', Math.max(0, elapsed))
-      }, 50)
-    } catch (cause) {
-      setAudioProof('failed', 0, cause instanceof Error ? cause.message : 'Unable to start the Web Audio test.')
-    } finally {
-      isStartingRef.current = false
     }
   }
 
@@ -1037,7 +1225,9 @@ function App() {
                 const audio = getActiveAudio()
                 if (!audio || !Number.isFinite(seconds)) return
                 audio.currentTime = seconds
+                playbackSecondsRef.current = seconds
                 setPlaybackSeconds(seconds)
+                persistPlaybackState(true)
               }}
               onPlayTrack={(song) => playFromList(libraryTracks, song)}
               onNext={skipToNext}
@@ -1162,12 +1352,18 @@ function App() {
               if (controller && !controller.isActive(event.currentTarget)) return
               setIsPlaying(true)
               startPlayHistory(currentSong)
+              persistPlaybackState(true)
             }}
             onPause={(event) => {
               const controller = audioControllerRef.current
               if (controller && !controller.isActive(event.currentTarget)) return
+              if (isAppUnloadingRef.current) {
+                finishPlayHistory()
+                return
+              }
               setIsPlaying(false)
               finishPlayHistory()
+              persistPlaybackState(true)
             }}
             onTimeUpdate={handleAudioTimeUpdate}
             onLoadedMetadata={(event) => {
@@ -1180,6 +1376,7 @@ function App() {
                   ? mediaDuration
                   : Number.isFinite(songDuration) && songDuration > 0 ? songDuration : 0,
               )
+              if (currentSong) restorePendingPlayback(event.currentTarget, currentSong)
             }}
             onEnded={(event) => {
               const controller = audioControllerRef.current
@@ -1196,12 +1393,20 @@ function App() {
               const nextSong = upcomingIndex >= 0 ? queue[upcomingIndex] : null
               if (nextSong && nextSong.id !== currentSong?.id) {
                 controller?.activatePreloadedNext(getSongAudioUrl(nextSong))
+              } else {
+                setIsPlaying(false)
+                playbackSecondsRef.current = event.currentTarget.currentTime
+                setPlaybackSeconds(event.currentTarget.currentTime)
+                persistPlaybackState(true)
               }
               next()
             }}
             onError={(event) => {
               const controller = audioControllerRef.current
               if (!currentSong || (controller && !controller.isActive(event.currentTarget))) return
+              if (pendingPlaybackRestoreRef.current?.songId === currentSong.id) {
+                pendingPlaybackRestoreRef.current = null
+              }
               handlePlaybackStartFailure(
                 currentSong,
                 event.currentTarget,
@@ -1211,11 +1416,7 @@ function App() {
           />
         ))}
         <PlayerBar
-          audioProofStatus={audioProofStatus}
-          elapsedSeconds={elapsedSeconds}
-          error={error}
           historyMessage={historyMessage}
-          onRunTest={startAudioTest}
           currentSong={currentSong}
           isPlaying={isPlaying}
           shuffle={shuffle}
@@ -1235,7 +1436,9 @@ function App() {
             const audio = getActiveAudio()
             if (!audio) return
             audio.currentTime = seconds
+            playbackSecondsRef.current = seconds
             setPlaybackSeconds(seconds)
+            persistPlaybackState(true)
           }}
         />
         {isQueueOpen && (
@@ -1260,7 +1463,9 @@ function App() {
               const audio = getActiveAudio()
               if (!audio) return
               audio.currentTime = seconds
+              playbackSecondsRef.current = seconds
               setPlaybackSeconds(seconds)
+              persistPlaybackState(true)
             }}
             onClose={() => setIsLyricsOpen(false)}
           />
@@ -2413,11 +2618,7 @@ function CollectionView({
 }
 
 function PlayerBar({
-  audioProofStatus,
-  elapsedSeconds,
-  error,
   historyMessage,
-  onRunTest,
   currentSong,
   isPlaying,
   shuffle,
@@ -2435,11 +2636,7 @@ function PlayerBar({
   onOpenLyrics,
   onSeek,
 }: {
-  audioProofStatus: 'idle' | 'running' | 'passed' | 'failed'
-  elapsedSeconds: number
-  error: string | null
   historyMessage: string
-  onRunTest: () => void
   currentSong: QueueSong | null
   isPlaying: boolean
   shuffle: boolean
@@ -2511,16 +2708,6 @@ function PlayerBar({
       </div>
       <div className="player-tools">
         {historyMessage && <span className="audio-error" title={historyMessage}>{historyMessage}</span>}
-        {error && <span className="audio-error" title={error}>Audio error</span>}
-        <button
-          className={`audio-test-button ${audioProofStatus}`}
-          onClick={onRunTest}
-          disabled={audioProofStatus === 'running'}
-          title={error ?? 'Run the six-second Web Audio crossfade test'}
-        >
-          <span>{audioProofStatus === 'running' ? `${elapsedSeconds.toFixed(0)}s` : '6s'}</span>
-          {audioProofStatus === 'running' ? 'Testing' : audioProofStatus === 'passed' ? 'Audio passed' : audioProofStatus === 'failed' ? 'Retry audio test' : 'Audio test'}
-        </button>
         <button aria-label="Lyrics" onClick={onOpenLyrics} disabled={!currentSong}>▤</button>
         <button aria-label="Queue" onClick={onOpenQueue}>☷</button><span className="volume-icon">◖</span>
         <input

@@ -1,7 +1,7 @@
 {
   "name": "local-music-desktop",
   "type": "module",
-  "version": "0.1.9",
+  "version": "0.1.10",
   "private": true,
   "description": "A desktop music player built with Electron and React",
   "main": "electron/main.cjs",

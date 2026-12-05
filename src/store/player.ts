@@ -1,6 +1,5 @@
 import { create } from 'zustand'
 
-export type AudioProofStatus = 'idle' | 'running' | 'passed' | 'failed'
 export type RepeatMode = 'off' | 'all' | 'one'
 
 export interface QueueSong {
@@ -29,10 +28,6 @@ interface PlayerState {
   next: () => void
   previous: () => void
   setIsPlaying: (isPlaying: boolean) => void
-  audioProofStatus: AudioProofStatus
-  elapsedSeconds: number
-  error: string | null
-  setAudioProof: (status: AudioProofStatus, elapsedSeconds?: number, error?: string | null) => void
 }
 
 type NavigationState = Pick<
@@ -178,9 +173,4 @@ export const usePlayerStore = create<PlayerState>((set) => ({
     }
   }),
   setIsPlaying: (isPlaying) => set({ isPlaying }),
-  audioProofStatus: 'idle',
-  elapsedSeconds: 0,
-  error: null,
-  setAudioProof: (audioProofStatus, elapsedSeconds = 0, error = null) =>
-    set({ audioProofStatus, elapsedSeconds, error }),
 }))

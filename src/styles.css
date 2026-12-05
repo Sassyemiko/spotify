@@ -2787,54 +2787,15 @@ input:focus-visible {
   font-size: 12.65px;
 }
 
-.player-tools > button:not(.audio-test-button) {
+.player-tools > button {
   padding: 3px;
   background: transparent;
   color: #b8b8c1;
   font-size: 13.8px;
 }
 
-.audio-test-button {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  padding: 5px 7px;
-  border: 1px solid #383840;
-  border-radius: 5px;
-  background: #202027;
-  color: #c4c4cc;
-  font-size: 9.2px;
-  white-space: nowrap;
-}
-
-.audio-test-button > span {
-  display: grid;
-  min-width: 18px;
-  height: 18px;
-  place-items: center;
-  border-radius: 50%;
-  background: #353541;
-  color: #bfc7ff;
-  font-size: 8.05px;
-}
-
-.audio-test-button.passed {
-  border-color: #456b55;
-  color: #9ee0b0;
-}
-
-.audio-test-button.running {
-  border-color: #596bd5;
-  color: #bfc7ff;
-}
-
-.audio-test-button.failed,
 .audio-error {
   color: #ff9a9a;
-}
-
-.audio-test-button:disabled {
-  cursor: progress;
 }
 
 .volume-icon {
